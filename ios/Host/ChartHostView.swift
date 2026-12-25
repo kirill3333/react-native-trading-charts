@@ -18,7 +18,6 @@ public final class ChartHostView: UIView {
   private let metalView: MTKView
   private let renderer: ChartMetalRenderer
   private let pulseDot = ChartPulseDot()
-  private let overlay = ChartOverlayView(frame: .zero)
   private let scheduler = ChartFrameScheduler()
   private let momentum = ChartMomentumController()
   private let realTimeScroll = ChartRealTimeScrollController()
@@ -40,8 +39,7 @@ public final class ChartHostView: UIView {
     metalView.enableSetNeedsDisplay = true
     metalView.delegate = renderer
     addSubview(metalView)
-    addSubview(overlay)
-    overlay.layer.insertSublayer(pulseDot.clip, at: 0)
+    layer.addSublayer(pulseDot.clip)
 
     scheduler.onFrame = { [weak self] displayLink in
       self?.renderFrame(displayLink)
@@ -50,7 +48,6 @@ public final class ChartHostView: UIView {
     renderer.onDidCommit = { [weak self] frame in
       guard let self else { return }
       if !self.isHidden { self.pulseDot.apply(frame) }
-      self.overlay.apply(frame: frame)
       self.lastDrawnRevision = frame.revision
       self.forceNextDraw = false
     }
@@ -99,7 +96,6 @@ public final class ChartHostView: UIView {
   public override func layoutSubviews() {
     super.layoutSubviews()
     metalView.frame = bounds
-    overlay.frame = bounds
     engine.setSize(width: Float(bounds.width), height: Float(bounds.height))
     requestFrame()
   }
@@ -147,7 +143,7 @@ public final class ChartHostView: UIView {
     events.priceScaleChanges.clear()
     configuration = next
     pulseDot.configure(next)
-    overlay.apply(configuration: next)
+    renderer.textRenderer?.configure(next)
     interaction.apply(config: next.native, panesResizable: next.panesResizable)
 
     requestFrame()
@@ -226,7 +222,7 @@ public final class ChartHostView: UIView {
   @objc(setSeriesLegendVisible:visible:)
   public func setSeriesLegendVisible(_ seriesId: String, visible: Bool) {
     if engine.setSeriesLegendVisible(seriesId, visible: visible) {
-      overlay.invalidateLegendLayout()
+      renderer.textRenderer?.invalidateLegendLayout()
       requestFrame()
     }
   }
@@ -322,7 +318,7 @@ public final class ChartHostView: UIView {
     // Replace retained presentation state without disturbing in-flight readers.
     let frame = engine.snapshot()
     renderer.submit(frame, background: NativeColor())
-    overlay.apply(frame: frame)
+    renderer.textRenderer?.configure(nil)
   }
 
   @objc public func candleData() -> [NSNumber] {

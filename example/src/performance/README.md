@@ -6,6 +6,13 @@ through Chart navigation. It is hidden by default on market charts and shown by
 default on synthetic charts. It subscribes at one-second intervals only while
 visible, focused, and active. Unsubscribing stops native work when the last subscriber leaves.
 
+## Profiling iOS chart text
+
+The chart draws labels, badges, legends and tooltips in its Metal render pass.
+Use the `Metal Text Prepare` signpost for text preparation and `Display Link Frame`
+for the entire frame callback. Check `Metal Acquire Drawable` separately when
+comparing callback duration and CPU time. Use a physical iPhone in Release.
+
 ```ts
 import { getThreads, subscribe, JS_THREAD_NAME } from './performance';
 

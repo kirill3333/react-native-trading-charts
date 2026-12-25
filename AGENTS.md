@@ -52,8 +52,10 @@ formatting, and React Native integration in the iOS and Android layers.
   momentum, lifecycle, and event deduplication.
 - `ios/Rendering/ChartMetalRenderer.swift`: revision-based Metal renderer with
   independent three-slot content/overlay pools and at most three in-flight commands.
-- `ios/Overlay/`: Core Animation overlay, format/layout caches, and two-pass
-  identity-based text-layer pools.
+- `ios/Rendering/ChartTextRenderer.swift` and `ChartGlyphAtlas.swift` draw
+  chart text and badge backgrounds in the chart's Metal render pass.
+- `ios/Overlay/` contains formatting, label layout, style caches, price line
+  ordering and the optional animated endpoint dot.
 - `ios/Registry/TradingChartsRegistry.swift`: typed main-thread command routing
   and bounded pending replay for views identified by `chartId`.
 - `android/src/main/cpp/chart_engine_jni.cc`: JNI bridge to the shared engine and
@@ -87,8 +89,8 @@ formatting, and React Native integration in the iOS and Android layers.
    previous snapshot, shares its content vertex buffer without copying, and
    rebuilds only the crosshair overlay.
 6. The GPU renderer consumes `content_vertices` and `overlay_vertices` from
-   the same snapshot in two draws; the native overlay consumes ticks and
-   metadata. `content_vertices` is re-uploaded only when `content_revision`
+   the same snapshot in two geometry draws. Metal on iOS and the Canvas
+   overlay on Android use the ticks and metadata for labels. `content_vertices` is re-uploaded only when `content_revision`
    changes; `overlay_vertices` follows every revision.
 7. Visible-range events are emitted only when the first index, last index, or
    total candle count changes, and only while `has_visible_candles` is true.
@@ -142,15 +144,15 @@ formatting, and React Native integration in the iOS and Android layers.
 
 ### Frame scheduling and Metal
 
-- `ChartHostView` owns one engine client, a paused `MTKView`, an overlay, and a
+- `ChartHostView` owns one engine client, a paused `MTKView`, a renderer and a
   `CADisplayLink`.
 - Rendering is on demand. `requestFrame` coalesces requests; each display-link
   callback immediately pauses the link again. Momentum explicitly schedules the
   next frame. Do not convert this to an always-running display link.
 - Gesture and data handlers call `requestFrame` only when the engine reports a
   state change (`Pan`/`Zoom`/`ScaleYAt` return values, `UpdateStatus::kApplied`).
-- The display-link callback obtains one snapshot, assigns the same `shared_ptr`
-  to Metal and the overlay, and calls `MTKView.draw` only when the snapshot
+- The display-link callback obtains one snapshot for geometry and text
+  and calls `MTKView.draw` only when the snapshot
   revision differs from the last drawn one (forced after window re-attach and
   `applicationDidBecomeActive`).
 - `ChartMetalRenderer` keeps independent three-slot pools of grow-only shared
@@ -163,7 +165,7 @@ formatting, and React Native integration in the iOS and Android layers.
   content slot even while earlier commands read it. When all command permits are
   occupied, defer the latest state without blocking the main thread; completion
   requests one coalesced scheduler frame. Only successful command submission
-  updates the host's drawn revision and applies the matching text overlay.
+  updates the host's drawn revision and applies the matching pulse dot.
 - A missing drawable permits one automatic retry per revision or lifecycle
   resume. Resource/encoding failures release reservations without an automatic
   retry loop. Keep forced redraw pending until a command is actually submitted.
@@ -176,74 +178,29 @@ formatting, and React Native integration in the iOS and Android layers.
   itself evidence of CPU computation; use Metal System Trace before changing
   this path.
 
-### Core Animation overlay
+### Metal chart text
 
-The overlay intentionally does not redraw all text in `drawRect:`. It uses
-container `CALayer`s and reusable `CATextLayer`s for axes, badges, and tooltips.
-Keep these properties:
+- `ChartLabelLayout` holds configuration-scoped caches for axes, legends,
+  extrema, price lines, badges and the tooltip. Number/date formatters are
+  rebuilt only when their config keys change. Cache invalidation follows
+  locale, timezone, precision, compact mode, grouping, currency, font and color.
+- `ChartTextRenderer` caches static labels by content revision. Selection
+  details and the crosshair price have independent buffers. Legend changes
+  invalidate the selection layout because the tooltip avoids legend rows.
+- Core Text shapes glyphs. The atlas uses a grayscale mask until color glyphs
+  require RGBA. Published textures stay immutable for in-flight readers.
+  Atlas replacement invalidates all streams and their cached glyph coordinates.
+- Text shares the geometry render pass and command lifetime. Release leases
+  on failed submission and after GPU completion. Preserve price line stacking
+  and pane clipping. The endpoint pulse is an independent, non-text animation.
 
-- `CATransaction` actions are disabled for render-driven updates.
-- Number/date formatters are rebuilt only when their config keys change.
-- Formatted value/time strings and measured attributed-string layouts are
-  cached. Cache invalidation must follow locale, timezone, precision, compact
-  mode, grouping, currency, font, and color changes.
-- X and Y layers are pools; hide unused layers rather than destroying them.
-- `applyLayout` changes `CATextLayer.string` only when the cached layout identity
-  changes. Frame-only movement must not reassign attributed text.
-- Static layer properties (badge borders, corner radii) are re-applied only
-  when the presentation version changes, and `hidden`/`zPosition` writes are
-  guarded by their current value. Do not reintroduce unconditional property
-  writes into per-frame paths.
-- X/Y presentation reconciliation is deliberately two-pass. First reserve every
-  unused layer whose cached `TCTextLayout` already matches a requested label;
-  then assign unmatched labels to remaining layers. This prevents an index-shift
-  cascade such as `[A, B, C] -> [D, A, B]` from causing three text updates.
-  Do not replace it with index-based assignment or a greedy one-pass algorithm.
-- If the same snapshot revision is applied again, the overlay returns without
-  touching layers.
+### iOS rendering diagnostics
 
-### iOS performance history and diagnostics
-
-The following optimizations were measured in Release on a physical iPhone 15
-Pro during repeated approximately 20-second horizontal scrolls:
-
-1. Replaced per-frame overlay `drawRect:` text drawing with pooled Core
-   Animation layers.
-2. Added formatter, formatted-string, and text-layout caches.
-3. Added revision checks and mutation guards for text, frame, colors, and
-   visibility.
-4. Added two-pass identity reconciliation for X/Y text layers.
-
-The identity pool reduced text updates per frame by about 82%, overlay mean time
-by about 46%, overlay p95 by about 52%, Core Animation layer CPU by about 61%,
-and main-thread CPU by about 18% relative to the prior diagnostic build.
-Consequently, preserve the pool and cache invariants unless a new equivalent
-benchmark demonstrates a better design.
-
-The `com.tradingcharts` / `Rendering` signposts are intentional:
-
-- `Display Link Frame`
-- `ChartEngine Snapshot`
-- `Overlay Update Layers`
-- `Overlay Selection Update`
-- `Overlay Transaction Commit`
-- `Metal Acquire Drawable`
-- `Metal Vertex Memcpy`
-- `Metal Encode Commit`
-
-`Overlay Update Layers` reports `visible`, `textUpdates`, `xTextUpdates`,
-`yTextUpdates`, `layoutCacheHits`, `layoutCacheMisses`, `layerReassignments`, and
-`frameUpdates`. Keep payload semantics stable so traces remain comparable.
-`Overlay Selection Update` isolates time-badge and tooltip work when the selected
-candle changes. `Overlay Transaction Commit` isolates the Core Animation commit
-from layer preparation. Keep both nested inside `Overlay Update Layers`.
-Diagnostics are instrumentation, not application behavior.
-
-Current residual work is mostly layer frame mutation and occasional batches of
-Y-label changes when autoscale changes the tick set. A possible future experiment
-is a separate X-axis container translated as a group between tick-set changes.
-Do not implement it without profiling and visual tests. Rendering all text in a
-Metal glyph atlas is a larger architectural change, not a routine optimization.
+The `com.tradingcharts` / `Rendering` signposts include `Display Link Frame`,
+`ChartEngine Snapshot`, `Metal Text Prepare`, `Metal Acquire Drawable`,
+`Metal Vertex Memcpy` and `Metal Encode Commit`. Text preparation reports
+instance counts for content, selection and price, plus cached glyph count.
+Keep payload semantics stable so traces remain comparable.
 
 ## Android rendering
 
@@ -281,9 +238,7 @@ Metal glyph atlas is a larger architectural change, not a routine optimization.
   formatter reuse keyed by config. It re-applies without invalidation when the
   snapshot revision is unchanged, caches measured axis/badge labels by value
   bits (cleared on config change), and reuses scratch `RectF`/`Date` objects
-  instead of allocating in `onDraw`. The iOS `CATextLayer` pool cannot be
-  copied directly to Android; further work would involve a platform-appropriate
-  text layer/atlas.
+  instead of allocating in `onDraw`.
 - Android sizes are pixels. Do not mix dp and px: JSON dimensions are scaled in
   `ChartConfig.fromJson`, while engine and gesture coordinates use pixels.
 

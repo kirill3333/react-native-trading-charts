@@ -29,6 +29,7 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
   private let device: MTLDevice
   private let commandQueue: MTLCommandQueue?
   private var pipeline: MTLRenderPipelineState?
+  private(set) var textRenderer: ChartTextRenderer?
   private let contentPool: ChartVertexBufferPool<MTLBuffer>
   private let overlayPool: ChartVertexBufferPool<MTLBuffer>
   private let flightState = ChartFrameFlightState()
@@ -50,7 +51,10 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
       device.makeBuffer(length: $0, options: .storageModeShared)
     }
     super.init()
-    pipeline = makePipeline(view: view)
+    pipeline = makePipeline(view: view, prefix: "trading_charts")
+    if let textPipeline = makePipeline(view: view, prefix: "trading_charts_text") {
+      textRenderer = ChartTextRenderer(device: device, pipeline: textPipeline)
+    }
   }
 
   func submit(_ frame: ChartRenderFrame, background: NativeColor) {
@@ -68,7 +72,7 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
 
   func draw(in view: MTKView) {
     precondition(Thread.isMainThread)
-    guard let frame, let pipeline, let commandQueue, flightState.beginFrame() else { return }
+    guard let frame, let pipeline, let textRenderer, let commandQueue, flightState.beginFrame() else { return }
     var committed = false
     var contentSlot: ChartVertexBufferPool<MTLBuffer>.Slot?
     var overlaySlot: ChartVertexBufferPool<MTLBuffer>.Slot?
@@ -153,6 +157,18 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
       return
     }
 
+    let batch: ChartTextRenderer.Batch?
+    do {
+      batch = try textRenderer.prepare(frame: frame, scale: view.contentScaleFactor)
+    } catch {
+      // Never present new geometry with missing or stale labels.
+      NSLog("[TradingCharts] Metal text preparation failed: %@", String(describing: error))
+      return
+    }
+    defer {
+      if !committed, let batch { textRenderer.release(batch) }
+    }
+
     do {
       let encodeId = OSSignpostID(log: ChartPerformance.log)
       os_signpost(
@@ -189,6 +205,7 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
         encoder.setVertexBuffer(overlayBuffer, offset: 0, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: frame.overlayVertexCount / 6)
       }
+      if let batch { textRenderer.draw(batch, encoder: encoder, size: view.drawableSize) }
       encoder.endEncoding()
 #if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS && !targetEnvironment(simulator)
       if let handler = ChartPresentationDiagnostics.shared.presentationHandler(owner: diagnosticsOwner) {
@@ -204,6 +221,7 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
           withExtendedLifetime(frame) {
             contentPool.release(contentSlot)
             overlayPool.release(overlaySlot)
+            if let batch { textRenderer.release(batch) }
             flightState.finishFrame()
           }
         }
@@ -214,15 +232,15 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
     onDidCommit?(frame)
   }
 
-  private func makePipeline(view: MTKView) -> MTLRenderPipelineState? {
+  private func makePipeline(view: MTKView, prefix: String) -> MTLRenderPipelineState? {
     var library = device.makeDefaultLibrary()
-    var vertex = library?.makeFunction(name: "trading_charts_vertex")
-    var fragment = library?.makeFunction(name: "trading_charts_fragment")
+    var vertex = library?.makeFunction(name: prefix + "_vertex")
+    var fragment = library?.makeFunction(name: prefix + "_fragment")
     if vertex == nil || fragment == nil {
       do {
         library = try device.makeLibrary(source: Self.fallbackShader, options: nil)
-        vertex = library?.makeFunction(name: "trading_charts_vertex")
-        fragment = library?.makeFunction(name: "trading_charts_fragment")
+        vertex = library?.makeFunction(name: prefix + "_vertex")
+        fragment = library?.makeFunction(name: prefix + "_fragment")
       } catch {
         NSLog("[TradingCharts] Metal shader error: %@", String(describing: error))
       }
@@ -266,6 +284,61 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
     }
     fragment float4 trading_charts_fragment(VertexOut in [[stage_in]]) {
       return in.color;
+    }
+
+    struct TextInstance {
+      float4 rect;
+      float4 color;
+      float4 border;
+      float4 params;
+    };
+
+    struct TextVertex {
+      float4 position [[position]];
+      float2 local;
+      float2 size [[flat]];
+      float4 color [[flat]];
+      float4 border [[flat]];
+      float4 params [[flat]];
+    };
+
+    vertex TextVertex trading_charts_text_vertex(
+        uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+        const device TextInstance *instances [[buffer(0)]],
+        constant float2 &viewport [[buffer(1)]]) {
+      constexpr float2 corners[] = {{0, 0}, {1, 0}, {0, 1}, {0, 1}, {1, 0}, {1, 1}};
+      TextInstance item = instances[instanceId];
+      float pad = item.params.x < 0 ? 1.0 : 0.0;
+      float2 offset = corners[vertexId] * (item.rect.zw + 2.0 * pad) - pad;
+      float2 point = (item.rect.xy + offset) / viewport;
+      TextVertex out;
+      out.position = float4(point.x * 2.0 - 1.0, 1.0 - point.y * 2.0, 0.0, 1.0);
+      out.local = offset;
+      out.size = item.rect.zw;
+      out.color = item.color;
+      out.border = item.border;
+      out.params = item.params;
+      return out;
+    }
+
+    fragment float4 trading_charts_text_fragment(
+        TextVertex in [[stage_in]], texture2d<float, access::read> atlas [[texture(0)]]) {
+      if (in.params.x >= 0.0) {
+        float4 texel = atlas.read(uint2(in.params.xy + in.local));
+        if (in.params.z > 0.0) {
+          return float4(texel.rgb / max(texel.a, 1e-6), texel.a * in.color.a);
+        }
+        return float4(in.color.rgb, in.color.a * texel.r);
+      }
+      float2 halfSize = in.size * 0.5;
+      float radius = clamp(in.params.z, 0.0, min(halfSize.x, halfSize.y));
+      float2 d = abs(in.local - halfSize) - halfSize + radius;
+      float dist = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - radius;
+      float coverage = saturate(0.5 - dist);
+      float stroke = in.border.a * (coverage - saturate(0.5 - dist - in.params.w));
+      float fill = in.color.a * (coverage - stroke);
+      float alpha = stroke + fill;
+      return float4((in.border.rgb * stroke + in.color.rgb * fill) / max(alpha, 1e-6), alpha);
     }
     """
 }

@@ -125,3 +125,18 @@ struct OverlayStyle {
     )
   }
 }
+
+struct BorderStyle {
+  var color: UIColor
+  var width: CGFloat
+  var radius: CGFloat
+}
+
+func uiColor(_ color: NativeColor) -> UIColor {
+  UIColor(
+    red: CGFloat(color.r),
+    green: CGFloat(color.g),
+    blue: CGFloat(color.b),
+    alpha: CGFloat(color.a)
+  )
+}
