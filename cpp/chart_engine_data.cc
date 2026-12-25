@@ -30,6 +30,7 @@ UpdateStatus ChartEngine::SetHistory(const double* values, size_t value_count) {
 
   MutationScope mutation(*this);
   mutation.ContentChanged();
+  snapshot_storage_ = {};
   candles_ = std::move(parsed.candles);
   RefreshDerivedDependentsLocked("main", 0, mutation);
   last_trade_timestamp_ = candles_.back().timestamp;
@@ -132,7 +133,7 @@ bool ChartEngine::ValidateTradeSequenceLocked(const double* values,
       continue;
     }
     const internal::BucketLookupResult lookup = internal::BucketForTimestamp(
-        config_, static_cast<std::int64_t>(timestamp));
+        config_, calendar_offsets_, static_cast<std::int64_t>(timestamp));
     if (lookup.status == internal::BucketLookupStatus::kInvalid ||
         (lookup.status == internal::BucketLookupStatus::kOutsideSession &&
          config_.trade_aggregation.outside_session ==
@@ -160,7 +161,7 @@ ChartEngine::TradeApplyStatus ChartEngine::ApplyValidatedTradeLocked(
   }
 
   const internal::BucketLookupResult lookup = internal::BucketForTimestamp(
-      config_, static_cast<std::int64_t>(timestamp));
+      config_, calendar_offsets_, static_cast<std::int64_t>(timestamp));
   assert(lookup.status != internal::BucketLookupStatus::kInvalid);
   if (lookup.status == internal::BucketLookupStatus::kOutsideSession) {
     assert(config_.trade_aggregation.outside_session ==
@@ -279,6 +280,7 @@ void ChartEngine::ResetForReuse() {
   MutationScope mutation(*this);
   mutation.ContentChanged();
   config_ = ChartConfig{};
+  calendar_offsets_.clear();
   panes_ = {PaneConfig{}};
   panes_resizable_ = false;
   additional_series_.clear();
@@ -289,6 +291,7 @@ void ChartEngine::ResetForReuse() {
 
 void ChartEngine::ClearLocked(MutationScope& mutation) {
   mutation.ContentChanged();
+  snapshot_storage_ = {};
   candles_.clear();
   for (SeriesData& series : additional_series_) {
     series.candles.clear();

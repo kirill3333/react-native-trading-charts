@@ -9,11 +9,42 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "cpp/internal/render_snapshot_builder.h"
 
 namespace trading_charts {
+
+namespace {
+constexpr size_t kMaxCopyBytes = size_t{16} * 1024 * 1024;
+
+// Leave space for live candles so appending one bar does not reallocate
+// the complete history and each derived series under the engine lock.
+template <typename T>
+void CopySnapshotValues(const std::vector<T>& source, std::vector<T>& copy) {
+  constexpr size_t kExtraSamples = 64;
+  if (copy.capacity() < source.size()) {
+    copy.reserve(source.size() + kExtraSamples);
+  }
+  copy.assign(source.begin(), source.end());
+}
+
+size_t SnapshotArrayBytes(const std::vector<Candle>& candles,
+                          const std::vector<SeriesData>& series,
+                          bool capacity) {
+  const auto bytes = [capacity](const auto& values) {
+    return (capacity ? values.capacity() : values.size()) *
+           sizeof(values.front());
+  };
+  size_t total = bytes(candles);
+  for (const auto& item : series) {
+    total += bytes(item.candles) + bytes(item.signal_candles) +
+             bytes(item.histogram) + bytes(item.sar_states);
+  }
+  return total;
+}
+}  // namespace
 
 ChartEngine::ChartEngine() = default;
 
@@ -149,6 +180,14 @@ std::shared_ptr<const RenderSnapshot> ChartEngine::Snapshot() {
   }
   internal::SnapshotBuildInput input{config_, candles_, panes_,
                                      additional_series_, price_lines_};
+  PopulateSnapshotInputLocked(input);
+  snapshot_ = internal::BuildRenderSnapshot(input);
+  dirty_ = false;
+  return snapshot_;
+}
+
+void ChartEngine::PopulateSnapshotInputLocked(
+    internal::SnapshotBuildInput& input) const {
   input.width = width_;
   input.height = height_;
   input.visible_x_min = visible_x_min_;
@@ -162,9 +201,87 @@ std::shared_ptr<const RenderSnapshot> ChartEngine::Snapshot() {
   input.revision = revision_;
   input.content_revision = content_revision_;
   input.previous = snapshot_;
-  snapshot_ = internal::BuildRenderSnapshot(input);
-  dirty_ = false;
-  return snapshot_;
+}
+
+bool ChartEngine::ShouldPrepareSnapshot() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return ShouldPrepareSnapshotLocked();
+}
+
+bool ChartEngine::ShouldPrepareSnapshotLocked() const {
+  // Avoid copying a long history for a small, deeply zoomed window.
+  constexpr size_t kMinimumVisible = 1000;
+  constexpr size_t kMaxHistoryRatio = 8;
+  const size_t minimum =
+      std::max(kMinimumVisible, candles_.size() / kMaxHistoryRatio);
+  if (!dirty_ || !viewport_initialized_ || candles_.size() < minimum ||
+      (snapshot_ && snapshot_->content_revision == content_revision_)) {
+    return false;
+  }
+  if (config_.logical_spacing) {
+    const double first = std::max(0.0, std::ceil(visible_x_min_));
+    const double last = std::min(static_cast<double>(candles_.size() - 1),
+                                 std::floor(visible_x_max_));
+    if (last - first < static_cast<double>(minimum - 1)) {
+      return false;
+    }
+  } else {
+    const auto first = std::lower_bound(
+        candles_.begin(), candles_.end(), visible_x_min_,
+        [](const Candle& candle, double x) { return candle.timestamp < x; });
+    if (static_cast<size_t>(candles_.end() - first) < minimum ||
+        first[static_cast<std::ptrdiff_t>(minimum - 1)].timestamp >
+            visible_x_max_) {
+      return false;
+    }
+  }
+  return SnapshotArrayBytes(candles_, additional_series_, false) <=
+         kMaxCopyBytes;
+}
+
+void ChartEngine::PrepareSnapshot() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  if (!ShouldPrepareSnapshotLocked()) {
+    return;
+  }
+  // Own all inputs until tessellation finishes. Indicator rolling state is
+  // mutation-only and can be substantially larger than the plotted values.
+  const auto config = config_;
+  auto storage = std::move(snapshot_storage_);
+  CopySnapshotValues(candles_, storage.candles);
+  const auto panes = panes_;
+  const auto lines = price_lines_;
+  storage.series.resize(additional_series_.size());
+  for (size_t i = 0; i < storage.series.size(); ++i) {
+    const auto& source = additional_series_[i];
+    auto& out = storage.series[i];
+    out.config = source.config;
+    out.pane_index = source.pane_index;
+    out.source_binding = source.source_binding;
+    CopySnapshotValues(source.candles, out.candles);
+    CopySnapshotValues(source.signal_candles, out.signal_candles);
+    CopySnapshotValues(source.histogram, out.histogram);
+    CopySnapshotValues(source.sar_states, out.sar_states);
+  }
+  internal::SnapshotBuildInput input{config, storage.candles, panes,
+                                     storage.series, lines};
+  PopulateSnapshotInputLocked(input);
+  lock.unlock();
+  auto result = internal::BuildRenderSnapshot(input);
+  PublishPreparedSnapshot(std::move(result), std::move(storage));
+}
+
+void ChartEngine::PublishPreparedSnapshot(
+    std::shared_ptr<const RenderSnapshot> result, SnapshotStorage storage) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (dirty_ && result->revision == revision_) {
+    if (SnapshotArrayBytes(storage.candles, storage.series, true) <=
+        kMaxCopyBytes) {
+      snapshot_storage_ = std::move(storage);
+    }
+    snapshot_ = std::move(result);
+    dirty_ = false;
+  }
 }
 
 }  // namespace trading_charts

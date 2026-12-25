@@ -71,32 +71,65 @@ function unpackPriceLines(json: string): PriceLineOptions[] {
   });
 }
 
-function validateCandle(candle: OhlcCandle, index?: number) {
-  const prefix = index == null ? 'candle' : `candles[${index}]`;
-  assertFinite(candle.timestamp, `${prefix}.timestamp`);
-  if (candle.timestamp < 0) {
-    throw new TypeError(`${prefix}.timestamp must not be negative`);
+// Build indexed field names only on the error path, including for bulk history.
+type DataKind = 'candle' | 'point' | 'trade';
+
+function dataLabel(kind: DataKind, index?: number) {
+  return index == null ? kind : `${kind}s[${index}]`;
+}
+
+function nonFiniteField(
+  kind: DataKind,
+  index: number | undefined,
+  field: string
+): never {
+  throw new TypeError(
+    `${dataLabel(kind, index)}.${field} must be a finite number`
+  );
+}
+
+function invalidTimestamp(
+  timestamp: number,
+  kind: 'candle' | 'trade',
+  index?: number
+): never {
+  if (!Number.isFinite(timestamp)) {
+    nonFiniteField(kind, index, 'timestamp');
   }
-  if (!Number.isSafeInteger(candle.timestamp)) {
+  if (timestamp < 0) {
     throw new TypeError(
-      `${prefix}.timestamp must be an integer in milliseconds`
+      `${dataLabel(kind, index)}.timestamp must not be negative`
     );
   }
-  assertFinite(candle.open, `${prefix}.open`);
-  assertFinite(candle.high, `${prefix}.high`);
-  assertFinite(candle.low, `${prefix}.low`);
-  assertFinite(candle.close, `${prefix}.close`);
+  throw new TypeError(
+    `${dataLabel(kind, index)}.timestamp must be an integer in milliseconds`
+  );
+}
+
+function validateCandle(candle: OhlcCandle, index?: number) {
+  if (!Number.isSafeInteger(candle.timestamp) || candle.timestamp < 0) {
+    invalidTimestamp(candle.timestamp, 'candle', index);
+  }
+  if (!Number.isFinite(candle.open)) nonFiniteField('candle', index, 'open');
+  if (!Number.isFinite(candle.high)) nonFiniteField('candle', index, 'high');
+  if (!Number.isFinite(candle.low)) nonFiniteField('candle', index, 'low');
+  if (!Number.isFinite(candle.close)) nonFiniteField('candle', index, 'close');
   if (candle.volume != null) {
-    assertFinite(candle.volume, `${prefix}.volume`);
+    if (!Number.isFinite(candle.volume))
+      nonFiniteField('candle', index, 'volume');
     if (candle.volume < 0) {
-      throw new TypeError(`${prefix}.volume must not be negative`);
+      throw new TypeError(
+        `${dataLabel('candle', index)}.volume must not be negative`
+      );
     }
   }
   if (
     candle.high < Math.max(candle.open, candle.close) ||
     candle.low > Math.min(candle.open, candle.close)
   ) {
-    throw new TypeError(`${prefix} has invalid OHLC bounds`);
+    throw new TypeError(
+      `${dataLabel('candle', index)} has invalid OHLC bounds`
+    );
   }
 }
 
@@ -150,12 +183,14 @@ function isOhlcPoint(point: ChartSeriesDataPoint): point is OhlcCandle {
 }
 
 function validateHistogramPoint(point: HistogramPoint, index?: number) {
-  const prefix = index == null ? 'point' : `points[${index}]`;
-  assertFinite(point.timestamp, `${prefix}.timestamp`);
+  if (!Number.isFinite(point.timestamp))
+    nonFiniteField('point', index, 'timestamp');
   if (point.timestamp < 0 || !Number.isSafeInteger(point.timestamp)) {
-    throw new TypeError(`${prefix}.timestamp must be a non-negative integer`);
+    throw new TypeError(
+      `${dataLabel('point', index)}.timestamp must be a non-negative integer`
+    );
   }
-  assertFinite(point.value, `${prefix}.value`);
+  if (!Number.isFinite(point.value)) nonFiniteField('point', index, 'value');
 }
 
 function packSeriesData(
@@ -196,21 +231,16 @@ function packSeriesData(
 }
 
 export function validateTrade(trade: TradeEvent, index?: number) {
-  const prefix = index == null ? 'trade' : `trades[${index}]`;
-  assertFinite(trade.timestamp, `${prefix}.timestamp`);
-  if (trade.timestamp < 0) {
-    throw new TypeError(`${prefix}.timestamp must not be negative`);
+  if (!Number.isSafeInteger(trade.timestamp) || trade.timestamp < 0) {
+    invalidTimestamp(trade.timestamp, 'trade', index);
   }
-  if (!Number.isSafeInteger(trade.timestamp)) {
-    throw new TypeError(
-      `${prefix}.timestamp must be an integer in milliseconds`
-    );
-  }
-  assertFinite(trade.price, `${prefix}.price`);
+  if (!Number.isFinite(trade.price)) nonFiniteField('trade', index, 'price');
   if (trade.size != null) {
-    assertFinite(trade.size, `${prefix}.size`);
+    if (!Number.isFinite(trade.size)) nonFiniteField('trade', index, 'size');
     if (trade.size < 0) {
-      throw new TypeError(`${prefix}.size must not be negative`);
+      throw new TypeError(
+        `${dataLabel('trade', index)}.size must not be negative`
+      );
     }
   }
 }

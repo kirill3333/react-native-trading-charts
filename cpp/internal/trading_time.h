@@ -5,6 +5,7 @@
 #define REACT_NATIVE_TRADING_CHARTS_CPP_INTERNAL_TRADING_TIME_H_
 
 #include <cstdint>
+#include <vector>
 
 #include "cpp/chart_engine.h"
 
@@ -46,6 +47,7 @@ CivilDate CivilFromDays(std::int64_t days);
 double NominalResolutionMilliseconds(const Resolution& resolution);
 bool IsCalendarResolution(const Resolution& resolution);
 BucketLookupResult BucketForTimestamp(const ChartConfig& config,
+                                      const std::vector<int>& offsets,
                                       std::int64_t timestamp_ms);
 
 }  // namespace trading_charts::internal

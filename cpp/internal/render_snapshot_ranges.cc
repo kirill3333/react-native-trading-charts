@@ -377,12 +377,11 @@ void RenderSnapshotBuilder::IncludeAdditionalSeriesRange(
         minimum = std::min(minimum, candle.close);
         maximum = std::max(maximum, candle.close);
       };
-      VisitVisibleSeriesSamples(window, series.candles,
-                                input_.config.logical_spacing, include_candle);
+      VisitVisibleSeriesSamples(window, series.candles, include_candle);
       const SeriesWindow signal_window =
           VisibleWindowFor(series.signal_candles);
       VisitVisibleSeriesSamples(signal_window, series.signal_candles,
-                                input_.config.logical_spacing, include_candle);
+                                include_candle);
       VisitVisibleHistogram(index, [&](double, double value, const Color&) {
         minimum = std::min(minimum, value);
         maximum = std::max(maximum, value);
@@ -407,8 +406,7 @@ void RenderSnapshotBuilder::IncludeAdditionalSeriesRange(
           maximum = std::max(maximum, candle.high);
         }
       };
-      VisitVisibleSeriesSamples(window, series.candles,
-                                input_.config.logical_spacing, include_candle);
+      VisitVisibleSeriesSamples(window, series.candles, include_candle);
       VisitLineGapAnchors(series, window, include_candle);
     }
   }
@@ -443,13 +441,10 @@ void RenderSnapshotBuilder::CalculateAdditionalPaneRanges() {
           raw_min = std::min(raw_min, candle.close);
           raw_max = std::max(raw_max, candle.close);
         };
-        VisitVisibleSeriesSamples(window, series.candles,
-                                  input_.config.logical_spacing,
-                                  include_candle);
+        VisitVisibleSeriesSamples(window, series.candles, include_candle);
         const SeriesWindow signal_window =
             VisibleWindowFor(series.signal_candles);
         VisitVisibleSeriesSamples(signal_window, series.signal_candles,
-                                  input_.config.logical_spacing,
                                   include_candle);
         VisitVisibleHistogram(index, [&](double, double value, const Color&) {
           raw_min = std::min(raw_min, value);
@@ -481,9 +476,7 @@ void RenderSnapshotBuilder::CalculateAdditionalPaneRanges() {
             raw_max = std::max(raw_max, candle.high);
           }
         };
-        VisitVisibleSeriesSamples(window, series.candles,
-                                  input_.config.logical_spacing,
-                                  include_candle);
+        VisitVisibleSeriesSamples(window, series.candles, include_candle);
         VisitLineGapAnchors(series, window, include_candle);
       }
     }

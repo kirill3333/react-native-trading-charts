@@ -388,6 +388,10 @@ internal object ChartEngineNative {
 
   @JvmStatic external fun nativeEngineRevision(handle: Long): Long
 
+  @JvmStatic external fun nativeShouldPrepareSnapshot(handle: Long): Boolean
+
+  @JvmStatic external fun nativePrepareSnapshot(handle: Long)
+
   @JvmStatic private external fun nativeAcquireSnapshot(handle: Long): Long
 
   @JvmStatic private external fun nativeReleaseSnapshot(handle: Long)

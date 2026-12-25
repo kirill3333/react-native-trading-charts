@@ -713,18 +713,6 @@ class DashedLineCapacityBuilder {
   bool drawing_ = true;
 };
 
-size_t SampleStride(const SeriesGeometryInput& input) {
-  const size_t visible_count = input.end_index - input.first_index;
-  return std::max<size_t>(
-      1, (visible_count + kMaxVisibleSamples - 1) / kMaxVisibleSamples);
-}
-
-size_t SampleCount(const SeriesGeometryInput& input) {
-  const size_t visible_count = input.end_index - input.first_index;
-  const size_t stride = SampleStride(input);
-  return (visible_count + stride - 1) / stride;
-}
-
 double XDomainUnit(const SeriesGeometryInput& input) {
   return input.config.logical_spacing
              ? 1.0
@@ -768,12 +756,22 @@ float ProjectY(const SeriesGeometryInput& input, double value) {
              input.plot.Height();
 }
 
-template <typename Callback>
+template <bool sar = false, typename Callback>
 void VisitVisibleSamples(const SeriesGeometryInput& input,
                          Callback&& callback) {
-  const size_t stride = SampleStride(input);
-  const double fallback_slot_domain =
-      XDomainUnit(input) * static_cast<double>(stride);
+  struct Point {
+    size_t index;
+    float x;
+  };
+  const size_t count = input.end_index - input.first_index;
+  // SAR points have independent reversal markers. Keep their original
+  // sampling instead of reducing them using OHLC extrema.
+  const size_t stride =
+      sar ? std::max<size_t>(
+                1, (count + kMaxVisibleSamples - 1) / kMaxVisibleSamples)
+          : 1;
+  const bool dense = !sar && count > ColumnSampleLimit(input.plot.Width());
+  const double fallback_slot_domain = XDomainUnit(input);
   // Seed the monotonic logical-reference cursor with a single binary search;
   // afterwards CandleX advances it linearly.
   std::vector<Candle>::const_iterator hint = input.candles.begin();
@@ -789,27 +787,23 @@ void VisitVisibleSamples(const SeriesGeometryInput& input,
                : input.logical_reference->begin();
   }
 
-  for (size_t index = input.first_index; index < input.end_index;
-       index += stride) {
+  const auto emit = [&](Point point) {
+    const size_t index = point.index;
     const Candle& candle = input.candles[index];
-    const double candle_x = CandleX(input, index, hint);
-    if (!std::isfinite(candle_x)) {
-      continue;
-    }
     double slot_domain = fallback_slot_domain;
     if (!input.config.logical_spacing) {
       bool has_local_spacing = false;
-      if (index >= stride) {
+      if (index > 0) {
         const double previous_spacing =
-            candle.timestamp - input.candles[index - stride].timestamp;
+            candle.timestamp - input.candles[index - 1].timestamp;
         if (previous_spacing > 0.0) {
           slot_domain = previous_spacing;
           has_local_spacing = true;
         }
       }
-      if (index + stride < input.candles.size()) {
+      if (index + 1 < input.candles.size()) {
         const double next_spacing =
-            input.candles[index + stride].timestamp - candle.timestamp;
+            input.candles[index + 1].timestamp - candle.timestamp;
         if (next_spacing > 0.0) {
           slot_domain = has_local_spacing ? std::min(slot_domain, next_spacing)
                                           : next_spacing;
@@ -823,14 +817,30 @@ void VisitVisibleSamples(const SeriesGeometryInput& input,
         input.plot.Width();
     callback(SeriesSample{
         candle,
-        ProjectX(input, candle_x),
+        point.x,
         slot_width,
         ProjectY(input, candle.open),
         ProjectY(input, candle.high),
         ProjectY(input, candle.low),
         ProjectY(input, candle.close),
     });
+  };
+  PixelColumn<Point> column;
+  for (size_t index = input.first_index; index < input.end_index;
+       index += stride) {
+    const double domain = CandleX(input, index, hint);
+    if (!std::isfinite(domain)) {
+      continue;
+    }
+    const Point point{index, ProjectX(input, domain)};
+    if (dense) {
+      const Candle& candle = input.candles[index];
+      column.Add(point, candle.low, candle.high, emit);
+    } else {
+      emit(point);
+    }
   }
+  column.Flush(emit);
 }
 
 void AppendCandlestickGeometry(const SeriesGeometryInput& input,
@@ -869,6 +879,13 @@ void AppendCandlestickGeometry(const SeriesGeometryInput& input,
                                    input.plot.top, input.plot.bottom);
     if (body_bottom - body_top < kMinimumCandlePixelHeight) {
       body_bottom = body_top + kMinimumCandlePixelHeight;
+    }
+    // At minimum width the opaque wick already covers the entire body.
+    if (static_cast<float>(input.end_index - input.first_index) >=
+            input.plot.Width() &&
+        color.a == 1.0f && body_width <= wick_width && body_top >= wick_top &&
+        body_bottom <= visible_wick_bottom) {
+      return;
     }
     const float body_left =
         std::max(input.plot.left, sample.x - half_body_width);
@@ -1345,6 +1362,13 @@ void AppendAreaGeometry(const SeriesGeometryInput& input,
 
 }  // namespace
 
+size_t ColumnSampleLimit(float width) {
+  const size_t columns =
+      static_cast<size_t>(std::max(kMinimumPlotColumnCount, std::ceil(width))) +
+      kColumnCapacityPadding;
+  return columns * kMaximumPointsPerColumn;
+}
+
 void AppendBollGeometry(const SeriesGeometryInput& input,
                         const SeriesConfig& series, bool fill,
                         std::vector<float>& vertices) {
@@ -1403,7 +1427,7 @@ size_t SarGeometryFloatCapacity(const SeriesGeometryInput& input) {
   const float radius =
       (kSarOuterRadius + kSarFringe) *
       std::max(kMinimumDisplayScale, input.config.display_scale);
-  VisitVisibleSamples(input, [&](const SeriesSample& sample) {
+  VisitVisibleSamples<true>(input, [&](const SeriesSample& sample) {
     if (IsHorizontallyOutsidePlot(sample.x, radius, input.plot) ||
         sample.close_y + radius < input.plot.top ||
         sample.close_y - radius > input.plot.bottom) {
@@ -1439,7 +1463,7 @@ void AppendSarGeometry(const SeriesGeometryInput& input,
       (kSarInnerRadius - kSarFringe) * scale, kSarInnerRadius * scale,
       kSarOuterRadius * scale, (kSarOuterRadius + kSarFringe) * scale};
   const std::array<float, kSarBands + 1> alphas = {0.0f, 1.0f, 1.0f, 0.0f};
-  VisitVisibleSamples(input, [&](const SeriesSample& sample) {
+  VisitVisibleSamples<true>(input, [&](const SeriesSample& sample) {
     const size_t index =
         static_cast<size_t>(&sample.candle - input.candles.data());
     if (index >= series.sar_states.size() ||
@@ -1535,12 +1559,8 @@ size_t SeriesGeometryFloatCapacity(const SeriesGeometryInput& input) {
       return (stroke_quads + fill_quads) * kFloatsPerQuad;
     }
     const size_t visible_count = input.end_index - input.first_index;
-    const size_t columns =
-        static_cast<size_t>(
-            std::max(kMinimumPlotColumnCount, std::ceil(input.plot.Width()))) +
-        kColumnCapacityPadding;
     const size_t point_count =
-        std::min(visible_count, columns * kMaximumPointsPerColumn);
+        std::min(visible_count, ColumnSampleLimit(input.plot.Width()));
     const size_t fill_quads =
         input.config.series_type == SeriesType::kArea ? 1 : 0;
     return point_count * (line_quads + fill_quads) * kFloatsPerQuad;
@@ -1553,7 +1573,9 @@ size_t SeriesGeometryFloatCapacity(const SeriesGeometryInput& input) {
       quads_per_sample = kRoundedHollowCandlestickQuadsPerSample;
     }
   }
-  return SampleCount(input) * quads_per_sample * kFloatsPerQuad;
+  return std::min(input.end_index - input.first_index,
+                  ColumnSampleLimit(input.plot.Width())) *
+         quads_per_sample * kFloatsPerQuad;
 }
 
 void AppendSeriesGeometry(const SeriesGeometryInput& input,

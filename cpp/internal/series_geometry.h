@@ -4,6 +4,7 @@
 #ifndef REACT_NATIVE_TRADING_CHARTS_CPP_INTERNAL_SERIES_GEOMETRY_H_
 #define REACT_NATIVE_TRADING_CHARTS_CPP_INTERNAL_SERIES_GEOMETRY_H_
 
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
@@ -11,11 +12,78 @@
 
 namespace trading_charts::internal {
 
-// Visible samples are downsampled to at most this many positions.
+// Upper bound for SAR and Bollinger band sampling.
 inline constexpr size_t kMaxVisibleSamples = 16384;
 inline constexpr float kBodyWidthToSlotRatio = 0.7f;
 inline constexpr float kMinimumBodyWidth = 1.0f;
 inline constexpr float kMaximumBodyWidth = 28.0f;
+
+size_t ColumnSampleLimit(float width);
+
+// Keep real samples (including their original colors and source indices) in
+// drawing order. Only reduce geometry, never the data used by hit testing.
+template <typename Point>
+class PixelColumn {
+ public:
+  template <typename Emit>
+  void Add(Point point, double low, double high, const Emit& emit) {
+    const float column = std::floor(point.x);
+    if (!active_ || column != column_) {
+      Flush(emit);
+      active_ = true;
+      column_ = column;
+      first_ = lowest_ = highest_ = point;
+      low_ = low;
+      high_ = high;
+    } else {
+      if (low <= low_) {
+        low_ = low;
+        lowest_ = point;
+      }
+      if (high >= high_) {
+        high_ = high;
+        highest_ = point;
+      }
+    }
+    last_ = point;
+  }
+
+  template <typename Emit>
+  void Flush(const Emit& emit) {
+    if (!active_) {
+      return;
+    }
+    emit(first_);
+    const auto interior = [&](const Point& point) {
+      if (point.index > first_.index && point.index < last_.index) {
+        emit(point);
+      }
+    };
+    if (lowest_.index < highest_.index) {
+      interior(lowest_);
+      interior(highest_);
+    } else {
+      interior(highest_);
+      if (lowest_.index != highest_.index) {
+        interior(lowest_);
+      }
+    }
+    if (last_.index != first_.index) {
+      emit(last_);
+    }
+    active_ = false;
+  }
+
+ private:
+  bool active_ = false;
+  float column_ = 0;
+  double low_ = 0;
+  double high_ = 0;
+  Point first_{};
+  Point lowest_{};
+  Point highest_{};
+  Point last_{};
+};
 
 struct SeriesGeometryInput {
   const ChartConfig& config;

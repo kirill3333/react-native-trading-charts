@@ -13,8 +13,8 @@
 
 namespace trading_charts::internal {
 
-// References engine-owned state while ChartEngine holds its mutex. The
-// builder copies everything needed by the published snapshot before returning.
+// References either locked engine state or an immutable worker-owned copy.
+// The published snapshot never borrows the inputs.
 struct SnapshotBuildInput {
   const ChartConfig& config;
   const std::vector<Candle>& candles;
@@ -39,7 +39,7 @@ struct SnapshotBuildInput {
   std::shared_ptr<const RenderSnapshot> previous = nullptr;
 };
 
-// Builds a new immutable snapshot from state protected by ChartEngine's mutex.
+// Builds a new immutable snapshot from stable inputs.
 std::shared_ptr<const RenderSnapshot> BuildRenderSnapshot(
     const SnapshotBuildInput& input);
 

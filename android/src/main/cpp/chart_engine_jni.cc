@@ -1701,6 +1701,21 @@ Java_com_tradingcharts_ChartEngineNative_nativeEngineRevision(JNIEnv*, jclass,
   return 0;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeShouldPrepareSnapshot(
+    JNIEnv*, jclass, jlong handle) {
+  auto* instance = EngineFromHandle(handle);
+  return instance && instance->ShouldPrepareSnapshot();
+}
+
+JNIEXPORT void JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativePrepareSnapshot(JNIEnv*, jclass,
+                                                               jlong handle) {
+  if (auto* instance = EngineFromHandle(handle)) {
+    instance->PrepareSnapshot();
+  }
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_tradingcharts_ChartEngineNative_nativeAcquireSnapshot(JNIEnv*, jclass,
                                                                jlong handle) {

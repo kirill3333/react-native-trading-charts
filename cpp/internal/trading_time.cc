@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <vector>
 
@@ -75,21 +74,23 @@ int OffsetAtUtc(const TradingCalendarConfig& calendar,
                                                : (upper - 1)->offset_seconds;
 }
 
-std::optional<std::int64_t> LocalToUtc(const TradingCalendarConfig& calendar,
+struct CalendarView {
+  const TradingCalendarConfig& calendar;
+  const std::vector<int>& offsets;
+};
+
+std::optional<std::int64_t> LocalToUtc(const CalendarView& view,
                                        std::int64_t local_ms,
                                        bool choose_latest) {
+  const auto& calendar = view.calendar;
   if (!calendar.configured) {
     return local_ms;
   }
   bool found = false;
   std::int64_t selected = 0;
-  int previous_offset = std::numeric_limits<int>::min();
-  for (const TimeZoneTransition& transition : calendar.transitions) {
-    const int offset = transition.offset_seconds;
-    if (offset == previous_offset) {
-      continue;
-    }
-    previous_offset = offset;
+  // A zone can alternate between the same offsets for hundreds of
+  // transitions. Only the distinct offsets produce different candidates.
+  for (const int offset : view.offsets) {
     const std::int64_t candidate =
         local_ms - static_cast<std::int64_t>(offset) * kMillisecondsPerSecond;
     if (candidate < calendar.transition_range_start_ms ||
@@ -159,9 +160,9 @@ struct SessionMatch {
   std::int64_t end_ms = 0;
 };
 
-bool MatchSegment(const TradingCalendarConfig& calendar,
-                  const TradingSessionConfig& segment, std::int64_t trading_day,
-                  std::int64_t timestamp_ms, SessionMatch& result) {
+bool MatchSegment(const CalendarView& view, const TradingSessionConfig& segment,
+                  std::int64_t trading_day, std::int64_t timestamp_ms,
+                  SessionMatch& result) {
   const std::int64_t start_local =
       (trading_day + static_cast<std::int64_t>(segment.start_day_offset)) *
           kMillisecondsPerDay +
@@ -171,8 +172,8 @@ bool MatchSegment(const TradingCalendarConfig& calendar,
           kMillisecondsPerDay +
       static_cast<std::int64_t>(segment.end_seconds) * kMillisecondsPerSecond;
   const std::optional<std::int64_t> start =
-      LocalToUtc(calendar, start_local, false);
-  const std::optional<std::int64_t> end = LocalToUtc(calendar, end_local, true);
+      LocalToUtc(view, start_local, false);
+  const std::optional<std::int64_t> end = LocalToUtc(view, end_local, true);
   const bool has_valid_bounds =
       start.has_value() && end.has_value() && *end > *start;
   const bool contains_timestamp =
@@ -184,8 +185,9 @@ bool MatchSegment(const TradingCalendarConfig& calendar,
   return true;
 }
 
-std::optional<SessionMatch> FindSession(const TradingCalendarConfig& calendar,
+std::optional<SessionMatch> FindSession(const CalendarView& view,
                                         std::int64_t timestamp_ms) {
+  const auto& calendar = view.calendar;
   const int offset = OffsetAtUtc(calendar, timestamp_ms);
   const std::int64_t local_ms =
       timestamp_ms + static_cast<std::int64_t>(offset) * kMillisecondsPerSecond;
@@ -199,8 +201,7 @@ std::optional<SessionMatch> FindSession(const TradingCalendarConfig& calendar,
     if (override != nullptr) {
       for (const TradingSessionConfig& segment : override->sessions) {
         SessionMatch result;
-        if (MatchSegment(calendar, segment, trading_day, timestamp_ms,
-                         result)) {
+        if (MatchSegment(view, segment, trading_day, timestamp_ms, result)) {
           return result;
         }
       }
@@ -213,7 +214,7 @@ std::optional<SessionMatch> FindSession(const TradingCalendarConfig& calendar,
       SessionMatch result;
       const TradingSessionConfig full_day{kAllWeekdaysMask, 0, 0, 0,
                                           kNextDayOffset};
-      if (MatchSegment(calendar, full_day, trading_day, timestamp_ms, result)) {
+      if (MatchSegment(view, full_day, trading_day, timestamp_ms, result)) {
         return result;
       }
       continue;
@@ -226,7 +227,7 @@ std::optional<SessionMatch> FindSession(const TradingCalendarConfig& calendar,
         continue;
       }
       SessionMatch result;
-      if (MatchSegment(calendar, segment, trading_day, timestamp_ms, result)) {
+      if (MatchSegment(view, segment, trading_day, timestamp_ms, result)) {
         return result;
       }
     }
@@ -234,10 +235,11 @@ std::optional<SessionMatch> FindSession(const TradingCalendarConfig& calendar,
   return std::nullopt;
 }
 
-std::optional<SessionMatch> TradingDayAt(const TradingCalendarConfig& calendar,
+std::optional<SessionMatch> TradingDayAt(const CalendarView& view,
                                          std::int64_t timestamp_ms) {
+  const auto& calendar = view.calendar;
   if (calendar.configured) {
-    return FindSession(calendar, timestamp_ms);
+    return FindSession(view, timestamp_ms);
   }
   const int offset = OffsetAtUtc(calendar, timestamp_ms);
   const std::int64_t local_ms =
@@ -245,9 +247,9 @@ std::optional<SessionMatch> TradingDayAt(const TradingCalendarConfig& calendar,
   const std::int64_t local_day = FloorDivide(local_ms, kMillisecondsPerDay);
   const std::int64_t start_local = local_day * kMillisecondsPerDay;
   const std::optional<std::int64_t> start =
-      LocalToUtc(calendar, start_local, false);
+      LocalToUtc(view, start_local, false);
   const std::optional<std::int64_t> end =
-      LocalToUtc(calendar, start_local + kMillisecondsPerDay, true);
+      LocalToUtc(view, start_local + kMillisecondsPerDay, true);
   if (!start.has_value() || !end.has_value()) {
     return std::nullopt;
   }
@@ -397,6 +399,7 @@ bool IsCalendarResolution(const Resolution& resolution) {
 }
 
 BucketLookupResult BucketForTimestamp(const ChartConfig& config,
+                                      const std::vector<int>& offsets,
                                       std::int64_t timestamp_ms) {
   const Resolution& resolution = config.resolution;
   const TradeAggregationConfig& aggregation = config.trade_aggregation;
@@ -411,8 +414,8 @@ BucketLookupResult BucketForTimestamp(const ChartConfig& config,
     return {BucketLookupStatus::kInvalid, {}};
   }
 
-  const std::optional<SessionMatch> session =
-      TradingDayAt(calendar, timestamp_ms);
+  const CalendarView view{calendar, offsets};
+  const std::optional<SessionMatch> session = TradingDayAt(view, timestamp_ms);
   if (!session.has_value()) {
     return {BucketLookupStatus::kOutsideSession, {}};
   }
@@ -422,7 +425,7 @@ BucketLookupResult BucketForTimestamp(const ChartConfig& config,
         CalendarPeriodStart(resolution, calendar, session->trading_day);
     const std::int64_t local_start = period_day * kMillisecondsPerDay;
     const std::optional<std::int64_t> utc_start =
-        LocalToUtc(calendar, local_start, false);
+        LocalToUtc(view, local_start, false);
     if (!utc_start.has_value()) {
       return {BucketLookupStatus::kInvalid, {}};
     }

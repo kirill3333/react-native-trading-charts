@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <initializer_list>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -43,6 +42,23 @@ bool IsHorizontallyOutsidePlot(float center_x, float half_width,
   const float left_edge = center_x - half_width;
   const float right_edge = center_x + half_width;
   return right_edge < plot.left || left_edge > plot.right;
+}
+
+// Fewer overlapping translucent bars would darken the volume pane. Keep
+// their original blending order, including the mixed-alpha MACD palette.
+size_t HistogramCapacity(const SeriesConfig& config, const SeriesWindow& window,
+                         float width) {
+  const size_t count = window.last - window.first;
+  bool opaque = config.color.a == 1.0f;
+  if (config.source == SeriesSource::kOhlcvVolume) {
+    opaque = config.up.a == 1.0f && config.down.a == 1.0f;
+  } else if (config.source == SeriesSource::kOhlcvMacd) {
+    opaque = config.macd_positive_increasing.a == 1.0f &&
+             config.macd_positive_decreasing.a == 1.0f &&
+             config.macd_negative_increasing.a == 1.0f &&
+             config.macd_negative_decreasing.a == 1.0f;
+  }
+  return opaque ? std::min(count, ColumnSampleLimit(width)) : count;
 }
 
 size_t SegmentCount(float start, float end, float step) {
@@ -163,8 +179,10 @@ void RenderSnapshotBuilder::ReserveGeometry() {
       const SeriesWindow signal_window =
           VisibleWindowFor(series.signal_candles);
       const SeriesWindow histogram_window = VisibleWindowFor(series.histogram);
-      float_count +=
-          (histogram_window.last - histogram_window.first + 1) * kFloatsPerQuad;
+      float_count += (HistogramCapacity(series.config, histogram_window,
+                                        snapshot_->plot.Width()) +
+                      1) *
+                     kFloatsPerQuad;
       ChartConfig signal_config = input_.config;
       signal_config.series_type = SeriesType::kLine;
       signal_config.line_width = series.config.macd_signal_line_width;
@@ -194,7 +212,9 @@ void RenderSnapshotBuilder::ReserveGeometry() {
       });
     }
     if (series.config.type == SeriesType::kHistogram) {
-      float_count += (window.last - window.first) * kFloatsPerQuad;
+      float_count +=
+          HistogramCapacity(series.config, window, snapshot_->plot.Width()) *
+          kFloatsPerQuad;
       continue;
     }
     if (series.config.source == SeriesSource::kOhlcvSar) {
@@ -352,42 +372,45 @@ void RenderSnapshotBuilder::AddSeriesGeometry() {
   AppendSeriesGeometry(BuildSeriesGeometryInput(), *content_vertices_);
 }
 
-std::optional<size_t> RenderSnapshotBuilder::MainIndexForTimestamp(
-    double timestamp) const {
-  auto found =
-      std::lower_bound(input_.candles.begin(), input_.candles.end(), timestamp,
-                       [](const Candle& candle, double value) {
-                         return candle.timestamp < value;
-                       });
-  if (found == input_.candles.end() || found->timestamp != timestamp) {
-    return std::nullopt;
-  }
-  return static_cast<size_t>(std::distance(input_.candles.begin(), found));
+void RenderSnapshotBuilder::AddHistogramGeometry(size_t index,
+                                                 size_t pane_index) {
+  struct Bar {
+    size_t index;
+    float x;
+    double value;
+    Color color;
+  };
+  const auto& series = input_.additional_series[index];
+  const SeriesWindow window = series.config.source == SeriesSource::kOhlcvMacd
+                                  ? VisibleWindowFor(series.histogram)
+                                  : series_windows_[index];
+  const bool dense =
+      window.last - window.first >
+      HistogramCapacity(series.config, window, snapshot_->plot.Width());
+  const auto emit = [&](const Bar& bar) {
+    AddHistogramBar(pane_index, bar.x, bar.value, bar.color);
+  };
+  size_t order = 0;
+  PixelColumn<Bar> column;
+  VisitVisibleHistogram(index,
+                        [&](double domain, double value, const Color& color) {
+                          const float x = ProjectX(domain);
+                          if (!std::isfinite(x)) {
+                            return;
+                          }
+                          const Bar bar{order++, x, value, color};
+                          if (dense) {
+                            column.Add(bar, value, value, emit);
+                          } else {
+                            emit(bar);
+                          }
+                        });
+  column.Flush(emit);
 }
 
-float RenderSnapshotBuilder::ProjectTimestamp(double timestamp,
-                                              const Rect& plot) const {
-  double domain = timestamp;
-  if (input_.config.logical_spacing) {
-    const std::optional<size_t> index = MainIndexForTimestamp(timestamp);
-    if (!index.has_value()) {
-      return std::numeric_limits<float>::quiet_NaN();
-    }
-    domain = static_cast<double>(*index);
-  }
-  return plot.left +
-         static_cast<float>((domain - input_.visible_x_min) /
-                            (input_.visible_x_max - input_.visible_x_min)) *
-             plot.Width();
-}
-
-void RenderSnapshotBuilder::AddHistogramBar(size_t pane_index, double timestamp,
+void RenderSnapshotBuilder::AddHistogramBar(size_t pane_index, float x,
                                             double value, const Color& color) {
   const Rect& plot = snapshot_->panes[pane_index].plot;
-  const float x = ProjectTimestamp(timestamp, plot);
-  if (!std::isfinite(x)) {
-    return;
-  }
   const double domain_span = input_.visible_x_max - input_.visible_x_min;
   const double slot_domain =
       input_.config.logical_spacing
@@ -545,10 +568,7 @@ void RenderSnapshotBuilder::AddAdditionalSeriesGeometry() {
       continue;
     }
     if (series.config.source == SeriesSource::kOhlcvMacd) {
-      VisitVisibleHistogram(
-          index, [&](double timestamp, double value, const Color& color) {
-            AddHistogramBar(resolved_pane_index, timestamp, value, color);
-          });
+      AddHistogramGeometry(index, resolved_pane_index);
       const Rect& plot = snapshot_->panes[resolved_pane_index].plot;
       const float zero_y = std::clamp(ProjectPaneY(resolved_pane_index, 0.0),
                                       plot.top, plot.bottom);
@@ -563,10 +583,7 @@ void RenderSnapshotBuilder::AddAdditionalSeriesGeometry() {
       continue;
     }
     if (series.config.type == SeriesType::kHistogram) {
-      VisitVisibleHistogram(
-          index, [&](double timestamp, double value, const Color& color) {
-            AddHistogramBar(resolved_pane_index, timestamp, value, color);
-          });
+      AddHistogramGeometry(index, resolved_pane_index);
       continue;
     }
     if (series.candles.empty() || (window.first >= window.last &&

@@ -16,6 +16,10 @@
 
 namespace trading_charts {
 
+namespace internal {
+struct SnapshotBuildInput;
+}  // namespace internal
+
 // Positional input widths used by the native bridges.
 inline constexpr size_t kCandleValueCount = 6;
 inline constexpr size_t kTradeValueCount = 3;
@@ -774,6 +778,11 @@ class ChartEngine {
   // changed since the previous call.
   std::shared_ptr<const RenderSnapshot> Snapshot();
 
+  // Optional prefetch. Keep the engine alive until PrepareSnapshot returns.
+  // Snapshot() remains authoritative, even after concurrent edits.
+  bool ShouldPrepareSnapshot() const;
+  void PrepareSnapshot();
+
  private:
   friend class ChartEngineTestAccess;
 
@@ -811,6 +820,8 @@ class ChartEngine {
 
   mutable std::mutex mutex_;
   ChartConfig config_;
+  // Distinct offsets for local time conversion, derived once per calendar.
+  std::vector<int> calendar_offsets_;
   std::vector<Candle> candles_;
   std::vector<PaneConfig> panes_{PaneConfig{}};
   std::vector<SeriesData> additional_series_;
@@ -836,6 +847,16 @@ class ChartEngine {
   void SetConfigLocked(ChartConfig normalized_config, MutationScope& mutation);
   std::vector<PaneConfig> NormalizePanesLocked(
       const std::vector<PaneConfig>& panes, const ChartConfig& config) const;
+  // Moved out while a worker owns it. Reuse only after building has ended.
+  struct SnapshotStorage {
+    std::vector<Candle> candles;
+    std::vector<SeriesData> series;
+  };
+  SnapshotStorage snapshot_storage_;
+  bool ShouldPrepareSnapshotLocked() const;
+  void PopulateSnapshotInputLocked(internal::SnapshotBuildInput& input) const;
+  void PublishPreparedSnapshot(std::shared_ptr<const RenderSnapshot> result,
+                               SnapshotStorage storage);
   void MarkDirtyLocked();
   void MarkCrosshairDirtyLocked();
   void ClearLocked(MutationScope& mutation);

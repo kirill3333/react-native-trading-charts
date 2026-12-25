@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -17,6 +18,12 @@ namespace trading_charts {
 
 class ChartEngineTestAccess {
  public:
+  static void PublishPrepared(
+      ChartEngine& engine,
+      const std::shared_ptr<const RenderSnapshot>& snapshot) {
+    engine.PublishPreparedSnapshot(snapshot, {});
+  }
+
   static void ExitAfterContentMutation(ChartEngine& engine) {
     ChartEngine::MutationScope mutation(engine);
     mutation.ContentChanged();

@@ -142,6 +142,33 @@ void TestCurrentPriceLineIsOneUnitThick() {
   ExpectNear(maximum_y - minimum_y, 1.0, 1e-6);
 }
 
+void TestDenseCandlesRetainExtremaAndEmptyColumns() {
+  ChartConfig config = FixedResolution(1);
+  std::vector<Candle> candles;
+  for (size_t index = 0; index < 20000; ++index) {
+    const double time =
+        static_cast<double>(index) + (index >= 10000 ? 10000.0 : 0.0);
+    candles.push_back({time, 5, 6, 4, 5, 1});
+  }
+  // Odd indices were skipped by the former uniform stride.
+  candles[101].high = 9;
+  candles[103].low = 1;
+  const internal::SeriesGeometryInput input{
+      config, candles, 0, candles.size(), Rect{0, 0, 30, 100}, 0, 30000, 0, 10};
+  std::vector<float> vertices;
+  internal::AppendSeriesGeometry(input, vertices);
+  assert(vertices.size() <= internal::SeriesGeometryFloatCapacity(input));
+  float min_y = 100;
+  float max_y = 0;
+  for (size_t i = 0; i < vertices.size(); i += internal::kFloatsPerVertex) {
+    assert(vertices[i] <= 10.5f || vertices[i] >= 19.5f);
+    min_y = std::min(min_y, vertices[i + 1]);
+    max_y = std::max(max_y, vertices[i + 1]);
+  }
+  ExpectNear(min_y, 10, kFloatGeometryTolerance);
+  ExpectNear(max_y, 90, kFloatGeometryTolerance);
+}
+
 void TestHybridHistoryUsesLocalCandleWidths() {
   ChartEngine engine;
   ChartConfig config = FixedResolution(1000);
@@ -1396,6 +1423,7 @@ void TestMainRoundingAndIndependentIndicatorStrokes() {
 
 void RunGeometryTests() {
   TestCurrentPriceLineIsOneUnitThick();
+  TestDenseCandlesRetainExtremaAndEmptyColumns();
   TestHybridHistoryUsesLocalCandleWidths();
   TestLogicalSpacingUsesUniformCandleSlots();
   TestTriangleClippingFastPaths();

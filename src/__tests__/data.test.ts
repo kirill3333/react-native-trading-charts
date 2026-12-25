@@ -53,6 +53,34 @@ describe('market data', () => {
     }
   );
 
+  it('reports the exact invalid field before forwarding market data', () => {
+    const candle = { timestamp: 0, open: 1, high: 2, low: 0, close: 1 };
+    expect(() =>
+      TradingCharts.setHistory('main', [
+        candle,
+        { ...candle, timestamp: 1, high: NaN },
+      ])
+    ).toThrow('candles[1].high must be a finite number');
+    expect(() =>
+      TradingCharts.updateCandle('main', { ...candle, timestamp: -0.5 })
+    ).toThrow('candle.timestamp must not be negative');
+    expect(() =>
+      TradingCharts.updateTrades('main', [
+        { timestamp: 0, price: 1 },
+        { timestamp: 1, price: 1, size: Infinity },
+      ])
+    ).toThrow('trades[1].size must be a finite number');
+    expect(() =>
+      TradingCharts.setSeriesData('main', 'histogram', [
+        { timestamp: 0, value: NaN },
+      ])
+    ).toThrow('points[0].value must be a finite number');
+    expect(mockNativeModule.setHistory).not.toHaveBeenCalled();
+    expect(mockNativeModule.updateCandle).not.toHaveBeenCalled();
+    expect(mockNativeModule.updateTrades).not.toHaveBeenCalled();
+    expect(mockNativeModule.setSeriesData).not.toHaveBeenCalled();
+  });
+
   it('rejects unsorted or invalid candles', () => {
     expect(() =>
       TradingCharts.setHistory('main', [

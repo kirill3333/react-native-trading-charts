@@ -16,6 +16,7 @@
 
 #include "cpp/chart_engine.h"
 #include "cpp/internal/config_constants.h"
+#include "cpp/internal/series_geometry.h"
 #include "cpp/internal/triangle_geometry.h"
 #include "cpp/tests/chart_engine_test_access.h"
 #include "cpp/tests/chart_engine_test_helpers.h"
@@ -1314,6 +1315,126 @@ void TestLogicalSpacingAdditionalSeriesAlignment() {
   assert(snapshot->panes[1].visible_y_max >= 50.0);
 }
 
+void TestPreparedSnapshotPreservesDenseSignedBarsAndRejectsStaleWork() {
+  ChartEngine prepared;
+  ChartEngine sync;
+  ChartConfig config;
+  config.logical_spacing = true;
+  config.show_current_price = false;
+  std::vector<double> candles;
+  std::vector<double> points;
+  for (int index = 0; index < 10000; ++index) {
+    const double time = index * 60000.0;
+    candles.insert(candles.end(), {time, 10, 12, 9, 11, 1});
+    points.insert(points.end(), {time, index == 5001   ? -50.0
+                                       : index == 5003 ? 60.0
+                                                       : 1.0});
+  }
+  SeriesConfig bars;
+  bars.series_id = "signed";
+  bars.type = SeriesType::kHistogram;
+  bars.color = {0.125f, 0.25f, 0.375f, 1.0f};
+  for (auto* engine : {&sync, &prepared}) {
+    engine->SetConfig(config);
+    engine->SetSize(320, 360);
+    assert(engine->SetHistory(candles.data(), candles.size()) ==
+           UpdateStatus::kApplied);
+    assert(!engine->ShouldPrepareSnapshot());
+    assert(engine->AddSeries(bars) == UpdateStatus::kApplied);
+    assert(engine->SetSeriesData("signed", points.data(), points.size(),
+                                 true) == UpdateStatus::kApplied);
+    engine->FitContent();
+  }
+  assert(prepared.ShouldPrepareSnapshot());
+  prepared.PrepareSnapshot();
+  assert(!prepared.ShouldPrepareSnapshot());
+  const auto snapshot = prepared.Snapshot();
+  assert(snapshot->total_candle_count == 10000);
+  assert(snapshot->visible_y_min <= -50 && snapshot->visible_y_max >= 60);
+  const auto& vertices = ContentOf(*snapshot);
+  assert(vertices == ContentOf(*sync.Snapshot()));
+  size_t count = 0;
+  float top = snapshot->plot.bottom;
+  float bottom = snapshot->plot.top;
+  for (size_t i = 0; i < vertices.size(); i += internal::kFloatsPerVertex) {
+    if (vertices[i + 2] == bars.color.r && vertices[i + 3] == bars.color.g &&
+        vertices[i + 4] == bars.color.b) {
+      ++count;
+      top = std::min(top, vertices[i + 1]);
+      bottom = std::max(bottom, vertices[i + 1]);
+    }
+  }
+  assert(count <= internal::ColumnSampleLimit(snapshot->plot.Width()) *
+                      internal::kVerticesPerQuad);
+  const double expected = 110 * snapshot->plot.Height() /
+                          (snapshot->visible_y_max - snapshot->visible_y_min);
+  ExpectNear(bottom - top, expected, kFloatGeometryTolerance);
+  prepared.SetCrosshair(true, 100, 100);
+  assert(!prepared.ShouldPrepareSnapshot());
+  ChartEngineTestAccess::PublishPrepared(prepared, snapshot);
+  const auto selected = prepared.Snapshot();
+  assert(selected->revision == prepared.Revision());
+  assert(selected->crosshair_visible);
+  assert(selected->content_vertices == snapshot->content_vertices);
+  assert(selected->selected_candle.timestamp > 0);
+
+  // Reuse the workspace after a series change. Alpha blending requires
+  // every original bar in order, even at subpixel spacing.
+  assert(prepared.RemoveSeries("signed"));
+  bars.color.a = 0.5f;
+  assert(prepared.AddSeries(bars) == UpdateStatus::kApplied);
+  assert(prepared.SetSeriesData("signed", points.data(), points.size(), true) ==
+         UpdateStatus::kApplied);
+  prepared.PrepareSnapshot();
+  const auto translucent = prepared.Snapshot();
+  assert(ContentOf(*translucent).size() ==
+         vertices.size() + (10000 * internal::kVerticesPerQuad - count) *
+                               internal::kFloatsPerVertex);
+  prepared.Clear();
+  assert(!prepared.ShouldPrepareSnapshot());
+  assert(prepared.Snapshot()->total_candle_count == 0);
+}
+
+void TestSparseHistogramUsesVisibleMainIndices() {
+  ChartEngine engine;
+  ChartConfig config;
+  config.logical_spacing = true;
+  config.initial_visible_count = 4;
+  config.show_current_price = false;
+  engine.SetConfig(config);
+  engine.SetSize(1200.0f, 360.0f);
+  const double history[] = {
+      0.0,      10, 12, 9, 11, 1, 60000.0,  10, 12, 9, 11, 1,
+      120000.0, 10, 12, 9, 11, 1, 180000.0, 10, 12, 9, 11, 1,
+      360000.0, 10, 12, 9, 11, 1, 420000.0, 10, 12, 9, 11, 1,
+  };
+  assert(engine.SetHistory(history, std::size(history)) ==
+         UpdateStatus::kApplied);
+  SeriesConfig bars;
+  bars.series_id = "bars";
+  bars.type = SeriesType::kHistogram;
+  assert(engine.AddSeries(bars) == UpdateStatus::kApplied);
+  // The unmatched point must affect neither the range nor the next bar's x.
+  const double points[] = {120000.0, 1.0, 150000.0, 9999.0, 420000.0, 2.0};
+  assert(engine.SetSeriesData("bars", points, std::size(points), true) ==
+         UpdateStatus::kApplied);
+  const auto snapshot = engine.Snapshot();
+  assert(snapshot->first_visible_index == 2);
+  assert(snapshot->visible_y_max < 100.0);
+  const auto& vertices = ContentOf(*snapshot);
+  assert(vertices.size() >= 2 * internal::kFloatsPerQuad);
+  size_t offset = vertices.size() - 2 * internal::kFloatsPerQuad;
+  assert(snapshot->x_ticks.size() == 4);
+  for (const auto& tick :
+       {snapshot->x_ticks.front(), snapshot->x_ticks.back()}) {
+    const double center =
+        (vertices[offset] + vertices[offset + internal::kFloatsPerVertex]) *
+        0.5;
+    ExpectNear(center, tick.position, kFloatGeometryTolerance);
+    offset += internal::kFloatsPerQuad;
+  }
+}
+
 void TestSetConfigWithEquivalentValuesKeepsViewport() {
   ChartEngine engine;
   ChartConfig config = FixedResolution(60000);
@@ -1531,6 +1652,8 @@ void RunPanesTests() {
   TestViewportInDataGapReportsEmptyRange();
   TestTimeModeAdditionalSeriesRendersInsideMainGap();
   TestLogicalSpacingAdditionalSeriesAlignment();
+  TestPreparedSnapshotPreservesDenseSignedBarsAndRejectsStaleWork();
+  TestSparseHistogramUsesVisibleMainIndices();
   TestSetConfigWithEquivalentValuesKeepsViewport();
   TestPaneLayoutEdgeCasesMatchHitTesting();
   TestPriceLinesAndYAxisValueMapping();
