@@ -317,6 +317,13 @@ capacity and growth. Keep these measurements separate. See
 
 ## Validation
 
+For rendering changes, [offscreen visual tests](tools/visual/README.md)
+compare native GPU output against platform-specific PNGs. Run
+`yarn test:visual ios` on a booted Metal-capable simulator and
+`yarn test:visual android` on a GLES3 emulator. Use `yarn test:visual`
+for both. Inspect actual images and diffs before explicitly recording
+intentional changes. Keep GPU waits and pixel readback in test code.
+
 After completing all edits and before reporting the work as done, always run
 the repository-wide TypeScript/JavaScript checks:
 

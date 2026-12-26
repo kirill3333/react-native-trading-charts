@@ -55,8 +55,12 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
     didSet { flightState.onNeedsFrame = onNeedsFrame }
   }
 
-  init(view: MTKView) {
+  convenience init(view: MTKView) {
     let device = view.device!
+    self.init(device: device, format: view.colorPixelFormat, library: device.makeDefaultLibrary())
+  }
+
+  init(device: MTLDevice, format: MTLPixelFormat, library: MTLLibrary?) {
     self.device = device
     commandQueue = device.makeCommandQueue()
     contentPool = ChartVertexBufferPool {
@@ -67,15 +71,15 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
     }
     super.init()
     defer { fallbackLibrary = nil }
-    pipeline = makePipeline(view: view, prefix: "trading_charts")
-    strokePipeline = makePipeline(view: view, prefix: "trading_charts_stroke")
-    sdfCandlePipeline = makePipeline(view: view, prefix: "trading_charts_sdf_candle")
-    candlePipeline = makePipeline(view: view, prefix: "trading_charts_candle")
-    crosshairPipeline = makePipeline(view: view, prefix: "trading_charts_crosshair")
-    fillPipeline = makePipeline(view: view, prefix: "trading_charts_fill")
-    rectPipeline = makePipeline(view: view, prefix: "trading_charts_rect")
-    ringPipeline = makePipeline(view: view, prefix: "trading_charts_ring")
-    if let textPipeline = makePipeline(view: view, prefix: "trading_charts_text") {
+    pipeline = makePipeline(format, library, prefix: "trading_charts")
+    strokePipeline = makePipeline(format, library, prefix: "trading_charts_stroke")
+    sdfCandlePipeline = makePipeline(format, library, prefix: "trading_charts_sdf_candle")
+    candlePipeline = makePipeline(format, library, prefix: "trading_charts_candle")
+    crosshairPipeline = makePipeline(format, library, prefix: "trading_charts_crosshair")
+    fillPipeline = makePipeline(format, library, prefix: "trading_charts_fill")
+    rectPipeline = makePipeline(format, library, prefix: "trading_charts_rect")
+    ringPipeline = makePipeline(format, library, prefix: "trading_charts_ring")
+    if let textPipeline = makePipeline(format, library, prefix: "trading_charts_text") {
       textRenderer = ChartTextRenderer(device: device, pipeline: textPipeline)
     }
   }
@@ -99,7 +103,7 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
 
   func draw(in view: MTKView) {
     precondition(Thread.isMainThread)
-    guard let frame, let pipeline, let textRenderer, let commandQueue, flightState.beginFrame() else { return }
+    guard let frame, pipeline != nil, let textRenderer, let commandQueue, flightState.beginFrame() else { return }
     var committed = false
     var contentSlot: ChartVertexBufferPool<MTLBuffer>.Slot?
     var overlaySlot: ChartVertexBufferPool<MTLBuffer>.Slot?
@@ -219,13 +223,10 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
         NSLog("[TradingCharts] Could not create Metal command buffer or encoder")
         return
       }
-      var uniforms = MetalUniforms(viewportSize: SIMD2(frame.width, frame.height))
-      encoder.setVertexBytes(&uniforms, length: MemoryLayout<MetalUniforms>.stride, index: 1)
-      if contentBytes > 0, let contentBuffer = contentSlot.buffer {
-        drawContent(frame, encoder: encoder, buffer: contentBuffer, pipeline: pipeline)
-      }
-      let crosshairBytes = drawCrosshair(frame, encoder: encoder, fallback: overlaySlot?.buffer, pipeline: pipeline)
-      if let batch { textRenderer.draw(batch, encoder: encoder, size: view.drawableSize) }
+      let crosshairBytes = encode(
+        frame, encoder: encoder, content: contentSlot.buffer, overlay: overlaySlot?.buffer,
+        text: batch, size: view.drawableSize
+      )
       encoder.endEncoding()
 #if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS && !targetEnvironment(simulator)
       let handler = ChartPresentationDiagnostics.shared.renderHandler(owner: diagnosticsOwner)
@@ -266,6 +267,24 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
       command.commit()
     }
     onDidCommit?(frame)
+  }
+
+  /// Both drawable and offscreen passes use the same layer order and pipelines.
+  /// The caller owns the encoder and keeps the frame and leases alive until completion.
+  @discardableResult
+  func encode(
+    _ frame: ChartRenderFrame, encoder: MTLRenderCommandEncoder,
+    content: MTLBuffer?, overlay: MTLBuffer?, text: ChartTextRenderer.Batch?, size: CGSize
+  ) -> Int {
+    guard let pipeline, let textRenderer else { preconditionFailure("Missing chart pipelines") }
+    var uniforms = MetalUniforms(viewportSize: SIMD2(frame.width, frame.height))
+    encoder.setVertexBytes(&uniforms, length: MemoryLayout<MetalUniforms>.stride, index: 1)
+    if frame.contentFloatCount > 0, let content {
+      drawContent(frame, encoder: encoder, buffer: content, pipeline: pipeline)
+    }
+    let bytes = drawCrosshair(frame, encoder: encoder, fallback: overlay, pipeline: pipeline)
+    if let text { textRenderer.draw(text, encoder: encoder, size: size) }
+    return bytes
   }
 
   private func uploadContent(_ frame: ChartRenderFrame, to buffer: MTLBuffer) -> Bool {
@@ -341,8 +360,9 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
     }
   }
 
-  private func makePipeline(view: MTKView, prefix: String) -> MTLRenderPipelineState? {
-    var library = device.makeDefaultLibrary()
+  private func makePipeline(
+    _ format: MTLPixelFormat, _ library: MTLLibrary?, prefix: String
+  ) -> MTLRenderPipelineState? {
     var vertex = library?.makeFunction(name: prefix + "_vertex")
     var fragment = library?.makeFunction(name: prefix + "_fragment")
     if vertex == nil || fragment == nil {
@@ -350,9 +370,8 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
         if fallbackLibrary == nil {
           fallbackLibrary = try device.makeLibrary(source: Self.fallbackShader, options: nil)
         }
-        library = fallbackLibrary
-        vertex = library?.makeFunction(name: prefix + "_vertex")
-        fragment = library?.makeFunction(name: prefix + "_fragment")
+        vertex = fallbackLibrary?.makeFunction(name: prefix + "_vertex")
+        fragment = fallbackLibrary?.makeFunction(name: prefix + "_fragment")
       } catch {
         NSLog("[TradingCharts] Metal shader error: %@", String(describing: error))
       }
@@ -361,7 +380,7 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
     let descriptor = MTLRenderPipelineDescriptor()
     descriptor.vertexFunction = vertex
     descriptor.fragmentFunction = fragment
-    descriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
+    descriptor.colorAttachments[0].pixelFormat = format
     descriptor.colorAttachments[0].isBlendingEnabled = true
     descriptor.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
     descriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
