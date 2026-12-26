@@ -54,8 +54,7 @@ internal class ChartOverlayView(context: Context) : View(context), ChartLabelSin
     val frame = snapshot ?: return
     target = canvas
     try {
-      layout.axes(this, frame)
-      layout.labels(this, frame)
+      layout.drawAll(this, frame)
     } finally {
       target = null
     }

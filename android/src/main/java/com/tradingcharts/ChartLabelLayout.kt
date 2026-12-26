@@ -334,7 +334,7 @@ internal class ChartLabelLayout(private val resources: Resources) {
     value.toString().forEach { digit -> append(SUBSCRIPT_DIGITS[digit - '0']) }
   }
 
-  private fun timeFormatIndex(frame: ChartSnapshot): Int {
+  fun timeFormatIndex(frame: ChartSnapshot): Int {
     val span = frame.visibleXMax - frame.visibleXMin
     return when {
       span <= 5 * 60 * 1000.0 || (frame.config.showSeconds && span <= 2 * 60 * 60 * 1000.0) -> 0
@@ -360,21 +360,25 @@ internal class ChartLabelLayout(private val resources: Resources) {
     return formatter.format(scaled) + suffix
   }
 
-  fun axes(canvas: ChartLabelSink, frame: ChartSnapshot) {
-    val config = frame.config
+  fun prepareLabels(config: ChartConfig) {
     prepare(config)
     extremumLinePaint.color = config.extremaConnectorColor
     extremumBackgroundPaint.color = config.extremaBackgroundColor
-
-    if (config.showXAxis) drawXAxis(canvas, frame)
-    if (config.showYAxis) drawYAxes(canvas, frame)
   }
 
-  fun labels(canvas: ChartLabelSink, frame: ChartSnapshot) {
-    val config = frame.config
+  fun drawAll(canvas: ChartLabelSink, frame: ChartSnapshot) {
+    prepareLabels(frame.config)
+    drawXAxis(canvas, frame)
+    drawYAxes(canvas, frame)
     drawIndicatorLegends(canvas, frame)
-    drawPriceLines(canvas, frame)
+    drawDecorations(canvas, frame)
+    drawCrosshairPrice(canvas, frame)
+    drawSelection(canvas, frame)
+  }
 
+  fun drawDecorations(canvas: ChartLabelSink, frame: ChartSnapshot) {
+    val config = frame.config
+    drawPriceLines(canvas, frame)
     if (frame.currentPriceVisible && config.showCurrentPriceLabel) {
       canvas.drawBadge(
           frame,
@@ -386,9 +390,12 @@ internal class ChartLabelLayout(private val resources: Resources) {
     }
     drawExtremum(canvas, frame.visibleMaximum, frame, maximumLabelCache)
     drawExtremum(canvas, frame.visibleMinimum, frame, minimumLabelCache)
+  }
 
+  fun drawSelection(canvas: ChartLabelSink, frame: ChartSnapshot) {
+    val config = frame.config
     if (frame.crosshairVisible) {
-      drawCrosshairBadges(canvas, frame)
+      drawTimeBadge(canvas, frame)
       if (config.showTooltip && (config.showTooltipHeader || config.tooltipFields.isNotEmpty())) {
         drawTooltip(canvas, frame)
       }
@@ -494,7 +501,8 @@ internal class ChartLabelLayout(private val resources: Resources) {
     }
   }
 
-  private fun drawCrosshairBadges(canvas: ChartLabelSink, frame: ChartSnapshot) {
+  fun drawCrosshairPrice(canvas: ChartLabelSink, frame: ChartSnapshot) {
+    if (!frame.crosshairVisible) return
     val activePane = frame.panes.getOrNull(frame.activePaneIndex) ?: frame.panes.firstOrNull()
     val priceText =
         if (activePane?.volumeFormat == true) {
@@ -515,10 +523,10 @@ internal class ChartLabelLayout(private val resources: Resources) {
         frame.config.crosshairPriceBackgroundColor,
         currentPriceBadge = false,
     )
-    drawTimeBadge(canvas, frame)
   }
 
-  private fun drawXAxis(canvas: ChartLabelSink, frame: ChartSnapshot) {
+  fun drawXAxis(canvas: ChartLabelSink, frame: ChartSnapshot) {
+    if (!frame.config.showXAxis) return
     val xAxisTop = frame.panes.lastOrNull()?.plotBottom ?: frame.plotBottom
     var lastRight = -Float.MAX_VALUE
     val formatIndex = timeFormatIndex(frame)
@@ -538,7 +546,8 @@ internal class ChartLabelLayout(private val resources: Resources) {
     }
   }
 
-  private fun drawYAxes(canvas: ChartLabelSink, frame: ChartSnapshot) {
+  fun drawYAxes(canvas: ChartLabelSink, frame: ChartSnapshot) {
+    if (!frame.config.showYAxis) return
     frame.panes.forEach { pane ->
       if (!pane.scaleVisible || pane.plotBottom <= pane.plotTop) return@forEach
       val valueFormatter = paneValueFormats[pane.priceScaleId] ?: yAxisValueFormat
@@ -580,7 +589,7 @@ internal class ChartLabelLayout(private val resources: Resources) {
     )
   }
 
-  private fun drawIndicatorLegends(canvas: ChartLabelSink, frame: ChartSnapshot) {
+  fun drawIndicatorLegends(canvas: ChartLabelSink, frame: ChartSnapshot) {
     if (nextLegendTop.size != frame.panes.size) {
       nextLegendTop = FloatArray(frame.panes.size)
       legendBounds = Array(frame.panes.size) { RectF() }

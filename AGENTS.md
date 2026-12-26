@@ -222,9 +222,12 @@ for record layouts, uniforms and fallback behavior.
   extrema, price lines, badges and the tooltip. Number/date formatters are
   rebuilt only when their config keys change. Cache invalidation follows
   locale, timezone, precision, compact mode, grouping, currency, font and color.
-- `ChartTextRenderer` caches static labels by content revision. Selection
-  details and the crosshair price have independent buffers. Legend changes
-  invalidate the selection layout because the tooltip avoids legend rows.
+- `ChartTextRenderer` has five leased streams for time ticks, pane scales,
+  price lines/current price/extrema, selection and crosshair price. Compare
+  tick values, positions, formatting and clipping inputs across content
+  revisions. Replay stateful price line ordering when lines are present.
+  Legend changes invalidate selection because the tooltip avoids legend rows.
+  Keep the original draw order when splitting streams.
 - Core Text shapes glyphs. The atlas uses a grayscale mask until color glyphs
   require RGBA. Published textures stay immutable for in-flight readers.
   Atlas replacement invalidates all streams and their cached glyph coordinates.
@@ -276,10 +279,12 @@ capacity and growth. Keep these measurements separate. See
   If instance programs fail, request `DisableInstancing()` on the engine.
   The overlay VBO and staging buffer serve fallback triangles only.
 - `ChartTextRenderer` draws one instanced batch after the plot and crosshair.
-  Keep its VAO separate from plot state. Reuse the axis prefix by
-  `contentRevision` and upload only the changed suffix when possible.
-  Configuration changes, atlas resets and EGL recreation invalidate the
-  prefix. A growing VBO needs the full batch.
+  Keep its VAO separate from plot state. Cache X ticks, pane scales, legends,
+  decorations, crosshair price and selection in draw order. Reuse a section
+  only when both its inputs and start offset match. Upload the contiguous
+  range spanning changed records. A growing VBO needs the full batch.
+  Configuration changes, atlas resets and EGL recreation invalidate every
+  section. Keep the Canvas fallback in the same order.
 - The R8 atlas crops transparent glyph margins while preserving placement.
   On overflow, reset and rebuild the entire batch once so cached texture
   coordinates stay valid. Unsupported color text, repeated overflow or

@@ -165,11 +165,14 @@ Glyph rectangles are cropped to the nonzero alpha bounds on a raster cache
 miss, preserving partial edge coverage and the original advance.
 
 The 512 × 512 R8 texture caches individual monospace ASCII glyphs and
-Android-shaped runs for other fonts or scripts. A content revision keys
-the axis prefix of the instance buffer. A selection change can overwrite
-only its suffix. Configuration changes, atlas resets and EGL recreation
-invalidate the prefix. If the atlas fills, the renderer rebuilds the whole
-batch once with a fresh atlas before falling back to Canvas.
+Android-shaped runs for other fonts or scripts. The instance buffer tracks
+time ticks, pane scales, legends, price annotations, crosshair price and
+selection separately. Reuse requires matching inputs and byte offsets.
+Changes upload one contiguous range from the first changed record through
+the last. A vertical crosshair move can leave the tooltip untouched.
+Configuration changes, atlas resets and EGL recreation invalidate all
+sections. If the atlas fills, the renderer rebuilds the whole batch once
+with a fresh atlas before falling back to Canvas.
 
 The Canvas path uses the same label layout with separate UI-thread caches.
 It preserves stacking above the animated endpoint when visible. Unsupported

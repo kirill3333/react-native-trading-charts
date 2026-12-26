@@ -117,11 +117,43 @@ internal class LabelInstanceBuffer {
     cursor = offset / Int.SIZE_BYTES
   }
 
-  fun stage(offset: Int): ByteBuffer {
+  class Section {
+    var start = -1
+    var end = 0
+  }
+
+  var dirtyStart = Int.MAX_VALUE
+    private set
+
+  var dirtyEnd = 0
+    private set
+
+  fun beginFrame() {
+    begin(0)
+    dirtyStart = Int.MAX_VALUE
+    dirtyEnd = 0
+  }
+
+  // Reuse requires the same offset too. A longer preceding label can overwrite this range.
+  inline fun section(range: Section, reuse: Boolean, draw: () -> Unit) {
+    if (reuse && range.start == bytes) {
+      begin(range.end)
+      return
+    }
+    range.start = bytes
+    draw()
+    range.end = bytes
+    if (range.end > range.start) {
+      dirtyStart = minOf(dirtyStart, range.start)
+      dirtyEnd = range.end
+    }
+  }
+
+  fun stage(offset: Int, end: Int = bytes): ByteBuffer {
     val start = offset / Int.SIZE_BYTES
     staging.position(start)
-    staging.put(words, start, cursor - start)
-    data.limit(bytes)
+    staging.put(words, start, end / Int.SIZE_BYTES - start)
+    data.limit(end)
     data.position(offset)
     return data
   }

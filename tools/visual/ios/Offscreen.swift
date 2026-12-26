@@ -62,16 +62,44 @@ private final class OffscreenChart {
     engine.setCrosshair(active: false, x: 0, y: 0)
     _ = engine.setPriceLine(id: "limit", price: 101.65, label: "Limit", colorHex: "#8470EB")
     let frame = engine.snapshot()
-    try capture(frame, scale: scene.scale, color: config.native.background,
-                to: directory.appendingPathComponent(scene.name + ".raw"))
+    try capture(frame, scale: scene.scale, color: config.native.background)
+      .write(to: directory.appendingPathComponent(scene.name + ".raw"))
     if let point = scene.selection {
       engine.setCrosshair(active: true, x: point[0], y: point[1])
       let selected = engine.snapshot()
       guard selected.crosshairVisible, selected.contentRevision == frame.contentRevision else {
         throw CaptureError.invalidScene(scene.name)
       }
-      try capture(selected, scale: scene.scale, color: config.native.background,
-                  to: directory.appendingPathComponent(scene.name + "-selected.raw"))
+      try capture(selected, scale: scene.scale, color: config.native.background)
+        .write(to: directory.appendingPathComponent(scene.name + "-selected.raw"))
+
+      // Use the same immutable frame twice, forcing all text streams to rebuild on the second draw.
+      func verify(_ step: String) throws {
+        let current = engine.snapshot()
+        let incremental = try capture(current, scale: scene.scale, color: config.native.background)
+        renderer.textRenderer?.configure(config)
+        let rebuilt = try capture(current, scale: scene.scale, color: config.native.background)
+        guard incremental == rebuilt else { throw CaptureError.invalidScene(scene.name + "-" + step) }
+      }
+      engine.setCrosshair(active: true, x: point[0], y: point[1] + 27)
+      try verify("vertical")
+      engine.setCrosshair(active: true, x: 65, y: point[1] + 27)
+      try verify("horizontal")
+      _ = engine.removePriceLine("limit")
+      try verify("remove-line")
+      var last = Array(fixtures.history.suffix(6))
+      last[2] = 108
+      last[4] = 107
+      guard engine.updateCandle(last.map { NSNumber(value: $0) }) == .applied else {
+        throw CaptureError.invalidScene(scene.name + "-update")
+      }
+      try verify("live")
+      _ = engine.pan(39)
+      try verify("pan")
+      _ = engine.zoom(1.8, focusX: 152)
+      try verify("zoom")
+      engine.setCrosshair(active: false, x: 0, y: 0)
+      try verify("clear")
     }
   }
 
@@ -83,7 +111,7 @@ private final class OffscreenChart {
     return buffer
   }
 
-  private func capture(_ frame: ChartRenderFrame, scale: Int, color: NativeColor, to url: URL) throws {
+  private func capture(_ frame: ChartRenderFrame, scale: Int, color: NativeColor) throws -> Data {
     let width = Int(frame.width) * scale
     let height = Int(frame.height) * scale
     let descriptor = MTLTextureDescriptor.texture2DDescriptor(
@@ -118,7 +146,7 @@ private final class OffscreenChart {
       target.getBytes(bytes.baseAddress!, bytesPerRow: width * 4,
                       from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
     }
-    try pixels.write(to: url)
+    return pixels
   }
 }
 

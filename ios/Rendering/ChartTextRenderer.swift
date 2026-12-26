@@ -12,6 +12,8 @@ final class ChartTextRenderer {
   }
 
   struct Batch {
+    let times: TextStream.Lease
+    let scales: TextStream.Lease
     let content: TextStream.Lease
     let selection: TextStream.Lease
     let price: TextStream.Lease
@@ -20,25 +22,37 @@ final class ChartTextRenderer {
 
 #if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS
   private(set) var textureBytes = 0
-  var uploadedBytes: Int { content.pool.uploadedBytes + selection.pool.uploadedBytes + price.pool.uploadedBytes }
-  var capacityBytes: Int { content.pool.capacityBytes + selection.pool.capacityBytes + price.pool.capacityBytes }
-  var growths: Int { content.pool.growths + selection.pool.growths + price.pool.growths }
+  var uploadedBytes: Int {
+    times.pool.uploadedBytes + scales.pool.uploadedBytes + content.pool.uploadedBytes
+      + selection.pool.uploadedBytes + price.pool.uploadedBytes
+  }
+  var capacityBytes: Int {
+    times.pool.capacityBytes + scales.pool.capacityBytes + content.pool.capacityBytes
+      + selection.pool.capacityBytes + price.pool.capacityBytes
+  }
+  var growths: Int {
+    times.pool.growths + scales.pool.growths + content.pool.growths
+      + selection.pool.growths + price.pool.growths
+  }
 #endif
 
   private let device: MTLDevice
   private let pipeline: MTLRenderPipelineState
+  private let times: TextStream
+  private let scales: TextStream
   private let content: TextStream
   private let selection: TextStream
   private let price: TextStream
   private var atlas = ChartGlyphAtlas(scale: 1)
   private var layout: ChartLabelLayout?
-  private var contentRevision: UInt64?
+  private var previous: ChartRenderFrame?
   private var selectionKey: SelectionKey?
-  private var preparedRevision: UInt64?
 
   init(device: MTLDevice, pipeline: MTLRenderPipelineState) {
     self.device = device
     self.pipeline = pipeline
+    times = TextStream(device: device)
+    scales = TextStream(device: device)
     content = TextStream(device: device)
     selection = TextStream(device: device)
     price = TextStream(device: device)
@@ -46,7 +60,7 @@ final class ChartTextRenderer {
 
   func configure(_ configuration: ResolvedChartConfiguration?) {
     layout = configuration.map { ChartLabelLayout(configuration: $0, previous: layout) }
-    contentRevision = nil
+    previous = nil
   }
 
   func invalidateLegendLayout() {
@@ -59,7 +73,7 @@ final class ChartTextRenderer {
     guard scale.isFinite, scale > 0 else { throw ChartGlyphAtlas.Failure.unsupported }
     if atlas.scale != scale {
       atlas = ChartGlyphAtlas(scale: scale)
-      contentRevision = nil
+      previous = nil
     }
     let signpost = OSSignpostID(log: ChartPerformance.log)
     os_signpost(.begin, log: ChartPerformance.log, name: "Metal Text Prepare", signpostID: signpost,
@@ -67,46 +81,55 @@ final class ChartTextRenderer {
     defer {
       os_signpost(.end, log: ChartPerformance.log, name: "Metal Text Prepare", signpostID: signpost,
                   "content=%{public}lu selection=%{public}lu price=%{public}lu glyphs=%{public}lu",
-                  content.count, selection.count, price.count, atlas.glyphCount)
+                  times.count + scales.count + content.count, selection.count, price.count, atlas.glyphCount)
     }
-    // A new atlas invalidates all three streams, including cached selection UVs.
+    // A new atlas invalidates all streams, including cached selection UVs.
     var repacked = false
     while true {
       do {
         try build(frame, layout)
         break
       } catch let error as ChartGlyphAtlas.Failure {
+        previous = nil
         atlas = try atlas.replacement(after: error, repacked: repacked)
-        contentRevision = nil
         repacked = true
       }
     }
-    let empty = content.count + selection.count + price.count == 0
+    let empty = times.count + scales.count + content.count + selection.count + price.count == 0
 #if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS
     textureBytes = empty ? 0 : atlas.pendingTextureBytes
 #endif
     let texture = empty ? nil : try atlas.publishedTexture(device: device)
-    let first = try content.acquire()
-    var leasedSelection: TextStream.Lease?
-    do {
-      let second = try selection.acquire()
-      leasedSelection = second
-      let third = try price.acquire()
-      return Batch(content: first, selection: second, price: third, texture: texture)
-    } catch {
-      content.release(first)
-      if let leasedSelection { selection.release(leasedSelection) }
-      throw error
+    return try times.withReservation { timeLease in
+      try scales.withReservation { scaleLease in
+        try content.withReservation { contentLease in
+          try selection.withReservation { selectionLease in
+            Batch(times: timeLease, scales: scaleLease, content: contentLease, selection: selectionLease,
+                  price: try price.acquire(), texture: texture)
+          }
+        }
+      }
     }
   }
 
   private func build(_ frame: ChartRenderFrame, _ layout: ChartLabelLayout) throws {
-    if contentRevision != frame.contentRevision {
-      contentRevision = nil
-      selectionKey = nil
-      preparedRevision = nil
-      try content.build(layout.staticLabels(frame: frame), atlas: atlas)
-      contentRevision = frame.contentRevision
+    let old = previous
+    // Only publish the cache key after every stream has built successfully.
+    previous = nil
+    let sameContent = old?.contentRevision == frame.contentRevision
+    if !sameContent {
+      if old?.matchesTimes(frame, layout) != true {
+        try times.build(times: layout.timeLabels(frame: frame), atlas: atlas)
+      }
+      if old?.matchesScales(frame) != true {
+        try scales.build(scales: layout.scaleLabels(frame: frame), atlas: atlas)
+      }
+      if old?.matchesDecorations(frame) != true {
+        try content.build(layout.staticLabels(frame: frame), atlas: atlas)
+      }
+      if old == nil || frame.crosshairVisible || old?.indicatorLegendCount != 0 || frame.indicatorLegendCount != 0 {
+        selectionKey = nil
+      }
     }
     let selected = SelectionKey(timestamp: frame.crosshairVisible ? frame.selectedCandle.timestamp : nil,
                                 position: frame.crosshairVisible ? frame.crosshairX : 0)
@@ -116,10 +139,10 @@ final class ChartTextRenderer {
       try selection.build(legends, layout.selectionLabels(frame: frame), atlas: atlas)
       selectionKey = selected
     }
-    if preparedRevision != frame.revision {
+    if !sameContent || old?.matchesPrice(frame) != true {
       try price.build(layout.crosshairPrice(frame: frame), atlas: atlas)
-      preparedRevision = frame.revision
     }
+    previous = frame
   }
 
   func draw(_ batch: Batch, encoder: MTLRenderCommandEncoder, size: CGSize) {
@@ -129,19 +152,89 @@ final class ChartTextRenderer {
     encoder.setVertexBytes(&viewport, length: MemoryLayout.size(ofValue: viewport), index: 1)
     encoder.setFragmentTexture(texture, index: 0)
     // Preserve label stacking order even when only one stream changed.
-    batch.content.draw(encoder, 0..<batch.content.firstEnd) // axes
+    batch.times.draw(encoder, 0..<batch.times.count)
+    batch.scales.draw(encoder, 0..<batch.scales.count)
     batch.selection.draw(encoder, 0..<batch.selection.firstEnd) // legends
-    batch.content.draw(encoder, batch.content.firstEnd..<batch.content.secondEnd) // price badges
+    batch.content.draw(encoder, 0..<batch.content.firstEnd) // price badges
     batch.price.draw(encoder, 0..<batch.price.count)
     batch.selection.draw(encoder, batch.selection.firstEnd..<batch.selection.secondEnd) // time
-    batch.content.draw(encoder, batch.content.secondEnd..<batch.content.count) // later badges, extrema and lines
+    batch.content.draw(encoder, batch.content.firstEnd..<batch.content.count) // later badges, extrema and lines
     batch.selection.draw(encoder, batch.selection.secondEnd..<batch.selection.count) // tooltip
   }
 
   func release(_ batch: Batch) {
+    times.release(batch.times)
+    scales.release(batch.scales)
     content.release(batch.content)
     selection.release(batch.selection)
     price.release(batch.price)
+  }
+}
+
+// Compare only immutable layout inputs across content revisions. Configuration and atlas
+// changes clear the previous frame, so glyph coordinates cannot outlive their atlas.
+private extension ChartRenderFrame {
+  var axisTop: Float {
+    paneCount > 0 ? pane(at: paneCount - 1).plot.bottom : plot.bottom
+  }
+
+  func matchesTimes(_ next: ChartRenderFrame, _ layout: ChartLabelLayout) -> Bool {
+    guard layout.configuration.native.show_x_axis else { return true }
+    guard width == next.width, xTickCount == next.xTickCount, axisTop == next.axisTop,
+          layout.timeIndex(self) == layout.timeIndex(next) else { return false }
+    for index in 0..<xTickCount {
+      let tick = xTick(at: index), other = next.xTick(at: index)
+      if tick.position != other.position || tick.value != other.value { return false }
+    }
+    return true
+  }
+
+  func matchesScales(_ next: ChartRenderFrame) -> Bool {
+    guard width == next.width, paneCount == next.paneCount else { return false }
+    for index in 0..<paneCount {
+      let pane = pane(at: index), other = next.pane(at: index)
+      guard pane.scale_visible == other.scale_visible else { return false }
+      if !pane.scale_visible { continue }
+      guard pane.plot.right == other.plot.right, pane.plot.top == other.plot.top,
+            pane.plot.bottom == other.plot.bottom, pane.volume_format == other.volume_format,
+            pane.rsi_scale == other.rsi_scale, pane.williams_scale == other.williams_scale,
+            pane.y_tick_count == other.y_tick_count,
+            String(pane.price_scale_id) == String(other.price_scale_id) else { return false }
+      if pane.rsi_scale || pane.williams_scale {
+        guard pane.visible_y_min == other.visible_y_min, pane.visible_y_max == other.visible_y_max
+        else { return false }
+      }
+      for offset in 0..<Int(pane.y_tick_count) {
+        let tick = paneYTick(at: Int(pane.y_tick_offset) + offset)
+        let value = next.paneYTick(at: Int(other.y_tick_offset) + offset)
+        if tick.position != value.position || tick.value != value.value { return false }
+      }
+    }
+    return true
+  }
+
+  func matchesDecorations(_ next: ChartRenderFrame) -> Bool {
+    // Price line order is stateful, so replay it when either frame has lines.
+    guard priceLineCount == 0, next.priceLineCount == 0,
+          plot.left == next.plot.left, plot.right == next.plot.right, plot.top == next.plot.top,
+          plot.bottom == next.plot.bottom, height == next.height,
+          currentPriceVisible == next.currentPriceVisible,
+          matchesExtremum(visibleMinimum, next.visibleMinimum),
+          matchesExtremum(visibleMaximum, next.visibleMaximum) else { return false }
+    guard currentPriceVisible else { return true }
+    let color = currentPriceLabelColor, other = next.currentPriceLabelColor
+    return currentPrice == next.currentPrice && currentPriceY == next.currentPriceY
+      && color.r == other.r && color.g == other.g && color.b == other.b && color.a == other.a
+  }
+
+  func matchesExtremum(_ first: NativePriceExtremum, _ second: NativePriceExtremum) -> Bool {
+    first.visible == second.visible && (!first.visible || (first.value == second.value
+      && first.x == second.x && first.y == second.y && first.label_on_right == second.label_on_right))
+  }
+
+  func matchesPrice(_ next: ChartRenderFrame) -> Bool {
+    crosshairVisible == next.crosshairVisible && (!crosshairVisible || (activePaneIndex == next.activePaneIndex
+      && crosshairPrice == next.crosshairPrice && crosshairY == next.crosshairY))
   }
 }
 
@@ -179,6 +272,17 @@ final class TextStream {
     pool = ChartVertexBufferPool { device.makeBuffer(length: $0, options: .storageModeShared) }
   }
 
+  // Transfer the lease to the command on success. Unwind earlier reservations on any failure.
+  func withReservation(_ assemble: (Lease) throws -> ChartTextRenderer.Batch) throws -> ChartTextRenderer.Batch {
+    let lease = try acquire()
+    do {
+      return try assemble(lease)
+    } catch {
+      release(lease)
+      throw error
+    }
+  }
+
   func acquire() throws -> Lease {
     let bytes = count * MemoryLayout<Instance>.stride
     guard let slot = pool.acquire(revision: serial, byteCount: bytes, upload: { buffer in
@@ -200,16 +304,23 @@ final class TextStream {
     instances.removeAll(keepingCapacity: true)
   }
 
-  func build(_ labels: StaticPresentation, atlas: ChartGlyphAtlas) throws {
+  func build(times: [TextPresentation], atlas: ChartGlyphAtlas) throws {
     begin()
-    for label in labels.axes.times { try append(label, atlas) }
-    for pane in labels.axes.panes {
+    for label in times { try append(label, atlas) }
+  }
+
+  func build(scales: [PaneAxisLabels], atlas: ChartGlyphAtlas) throws {
+    begin()
+    for pane in scales {
       for label in pane.labels { try append(label, atlas, pane: pane.clip) }
     }
-    firstEnd = count
+  }
+
+  func build(_ labels: StaticPresentation, atlas: ChartGlyphAtlas) throws {
+    begin()
     for line in labels.priceLines where line.order < 0 { try append(line.badge, atlas) }
     try append(labels.currentPrice, atlas)
-    secondEnd = count
+    firstEnd = count
     for line in labels.priceLines where line.order > 0 { try append(line.badge, atlas) }
     for box in labels.extrema.connectors { try append(box, atlas) }
     for box in labels.extrema.backgrounds { try append(box, atlas) }

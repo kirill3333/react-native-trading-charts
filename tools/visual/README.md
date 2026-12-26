@@ -39,6 +39,10 @@ They cover candles, hollow and rounded bodies, bars, dashed lines with a
 gap, area and baseline fills, all nine indicators, multiple panes, price
 levels, extrema, axes, legends, crosshairs, tooltips and Cyrillic labels.
 Selected frames reuse the preceding chart and check content revision reuse.
+Each of the four selected scenes also compares incremental rendering with
+a full text buffer rebuild for the same snapshot. Vertical and horizontal
+crosshair moves, price line removal, a live candle update, pan, zoom and
+selection clearing must match byte for byte. These checks do not use additional golden images.
 
 The standalone simulator binary compiles the shared C++ engine and Swift
 rendering sources, loads the Metal source at runtime and uses the renderer's

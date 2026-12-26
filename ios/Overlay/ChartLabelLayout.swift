@@ -52,9 +52,13 @@ final class ChartLabelLayout {
     tooltipDownLayoutCache.countLimit = 48
   }
 
-  private func axisLabels(frame: ChartRenderFrame) -> AxisLabels {
-    let timeIndex = formatters.timeFormatIndex(for: frame, showSeconds: configuration.native.show_seconds)
-    var result = AxisLabels()
+  func timeIndex(_ frame: ChartRenderFrame) -> Int {
+    formatters.timeFormatIndex(for: frame, showSeconds: configuration.native.show_seconds)
+  }
+
+  func timeLabels(frame: ChartRenderFrame) -> [TextPresentation] {
+    let timeIndex = timeIndex(frame)
+    var result: [TextPresentation] = []
     if configuration.native.show_x_axis {
       var lastRight = -CGFloat.greatestFiniteMagnitude
       let xAxisTop = frame.paneCount > 0
@@ -69,7 +73,7 @@ final class ChartLabelLayout {
           min(CGFloat(frame.width) - layout.size.width - 2, CGFloat(tick.position) - layout.size.width / 2)
         )
         if x < lastRight + 8 { continue }
-        result.times.append(TextPresentation(
+        result.append(TextPresentation(
           layout: layout,
           frame: CGRect(x: x, y: xAxisTop + 5, width: layout.size.width, height: layout.size.height)
         ))
@@ -77,6 +81,11 @@ final class ChartLabelLayout {
       }
     }
 
+    return result
+  }
+
+  func scaleLabels(frame: ChartRenderFrame) -> [PaneAxisLabels] {
+    var result: [PaneAxisLabels] = []
     if configuration.native.show_y_axis {
       for paneIndex in 0..<frame.paneCount {
         let pane = frame.pane(at: paneIndex)
@@ -86,7 +95,7 @@ final class ChartLabelLayout {
         let clipFrame = CGRect(
           x: 0, y: paneTop, width: CGFloat(frame.width),
           height: CGFloat(pane.plot.bottom) - paneTop)
-        var group = AxisLabels.Pane(clip: clipFrame)
+        var group = PaneAxisLabels(clip: clipFrame)
         let valueFormatter = formatters.valueFormatterToken(scaleId: scaleId)
         let volumeFormatter = formatters.volumeFormatterToken(scaleId: scaleId)
         for offset in 0..<Int(pane.y_tick_count) {
@@ -103,14 +112,13 @@ final class ChartLabelLayout {
             x: max(2, rawX), y: labelY,
             width: layout.size.width, height: layout.size.height)))
         }
-        result.panes.append(group)
+        result.append(group)
       }
     }
     return result
   }
 
   func staticLabels(frame: ChartRenderFrame) -> StaticPresentation {
-    let axes = axisLabels(frame: frame)
     let lines = priceLineLabels(frame: frame)
     let extrema = extremaLabels(frame: frame)
     var current: BadgePresentation?
@@ -122,7 +130,7 @@ final class ChartLabelLayout {
         border: style.currentPriceBorder, cache: currentPriceLayoutCache,
         frame: frame)
     }
-    return StaticPresentation(axes: axes, priceLines: lines, extrema: extrema, currentPrice: current)
+    return StaticPresentation(priceLines: lines, extrema: extrema, currentPrice: current)
   }
 
   private func extremaLabels(frame: ChartRenderFrame) -> ExtremaPresentation {

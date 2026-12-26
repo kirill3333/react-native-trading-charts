@@ -26,20 +26,15 @@ struct TextPresentation {
   let frame: CGRect
 }
 
-struct AxisLabels {
-  struct Pane {
-    let clip: CGRect
-    var labels: [TextPresentation] = []
+struct PaneAxisLabels {
+  let clip: CGRect
+  var labels: [TextPresentation] = []
 
-    func labelY(at position: CGFloat, height: CGFloat, keepInside: Bool) -> CGFloat {
-      let centered = position - clip.minY - height / 2
-      // Keep volume labels and fixed oscillator endpoints inside the clipped pane.
-      return keepInside ? max(0, min(clip.height - height, centered)) : centered
-    }
+  func labelY(at position: CGFloat, height: CGFloat, keepInside: Bool) -> CGFloat {
+    let centered = position - clip.minY - height / 2
+    // Keep volume labels and fixed oscillator endpoints inside the clipped pane.
+    return keepInside ? max(0, min(clip.height - height, centered)) : centered
   }
-
-  var times: [TextPresentation] = []
-  var panes: [Pane] = []
 }
 
 struct LabelBox {
@@ -73,7 +68,6 @@ struct ExtremaPresentation {
 }
 
 struct StaticPresentation {
-  let axes: AxisLabels
   let priceLines: [PriceLinePresentation]
   let extrema: ExtremaPresentation
   let currentPrice: BadgePresentation?

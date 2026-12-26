@@ -85,6 +85,45 @@ class OffscreenChartTest {
               renderer.submit(next)
               renderer.onDrawFrame(gl)
               readPixels("$name-selected", width, height)
+
+              var previous = next.snapshot
+              fun verify(step: String) {
+                val current =
+                    checkNotNull(ChartEngineNative.snapshot(engine, previous.config, previous, pool))
+                renderer.submit(current)
+                renderer.onDrawFrame(gl)
+                val incremental = pixels(width, height)
+                // A new configuration identity forces the entire text batch and atlas to rebuild.
+                previous = current.snapshot.copy(config = previous.config.copy())
+                renderer.submit(ChartFrame(previous, null))
+                renderer.onDrawFrame(gl)
+                check(incremental.contentEquals(pixels(width, height))) {
+                  "Stale text in $name-$step"
+                }
+              }
+              val y = (point.getDouble(1).toFloat() + 27f) * scale
+              ChartEngineNative.nativeSetCrosshair(
+                  engine,
+                  true,
+                  point.getDouble(0).toFloat() * scale,
+                  y,
+              )
+              verify("vertical")
+              ChartEngineNative.nativeSetCrosshair(engine, true, 65f * scale, y)
+              verify("horizontal")
+              ChartEngineNative.nativeRemovePriceLine(engine, "limit")
+              verify("remove-line")
+              val last = history.copyOfRange(history.size - 6, history.size)
+              last[2] = 108.0
+              last[4] = 107.0
+              check(ChartEngineNative.nativeUpdateCandle(engine, last) == 0)
+              verify("live")
+              ChartEngineNative.nativePan(engine, 39f * scale)
+              verify("pan")
+              ChartEngineNative.nativeZoom(engine, 1.8, 152f * scale)
+              verify("zoom")
+              ChartEngineNative.nativeSetCrosshair(engine, false, 0f, 0f)
+              verify("clear")
             }
           }
         } finally {
@@ -94,13 +133,16 @@ class OffscreenChartTest {
     }
   }
 
-  private fun readPixels(name: String, width: Int, height: Int) {
+  private fun pixels(width: Int, height: Int): ByteArray {
     val pixels = ByteBuffer.allocateDirect(width * height * 4)
     GLES30.glReadPixels(0, 0, width, height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels)
-    check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "GLES error in $name" }
-    File(context.filesDir, "$name.raw").outputStream().channel.use { output ->
-      while (pixels.hasRemaining()) output.write(pixels)
-    }
+    check(GLES30.glGetError() == GLES30.GL_NO_ERROR)
+    pixels.rewind()
+    return ByteArray(pixels.remaining()).also { pixels.get(it) }
+  }
+
+  private fun readPixels(name: String, width: Int, height: Int) {
+    File(context.filesDir, "$name.raw").writeBytes(pixels(width, height))
   }
 
   private fun withTarget(width: Int, height: Int, draw: () -> Unit) {

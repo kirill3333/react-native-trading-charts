@@ -16,15 +16,20 @@ internal class ChartTextRenderer(resources: Resources, private val fallback: () 
   private var viewport = -1
   private var config: ChartConfig? = null
   private var revision = -1L
-  private var axisRevision = -1L
-  private var axisBytes = 0
+  private var previous: ChartSnapshot? = null
+  private val times = LabelInstanceBuffer.Section()
+  private val scales = LabelInstanceBuffer.Section()
+  private val legends = LabelInstanceBuffer.Section()
+  private val decorations = LabelInstanceBuffer.Section()
+  private val price = LabelInstanceBuffer.Section()
+  private val selection = LabelInstanceBuffer.Section()
   private var instances = 0
   private var failed = false
 
   fun create() {
     if (failed) return
     revision = -1L
-    axisRevision = -1L
+    previous = null
     capacity = 0
     program = linkChartProgram(LABEL_VERTEX, LABEL_FRAGMENT)
     if (program == 0) return disable()
@@ -102,20 +107,90 @@ internal class ChartTextRenderer(resources: Resources, private val fallback: () 
 
   private fun invalidateAtlas() {
     atlas.reset()
-    axisRevision = -1L
+    previous = null
   }
 
   private fun build(frame: ChartSnapshot) {
-    val reuse = frame.contentRevision == axisRevision
-    val start = if (reuse) axisBytes else 0
+    val old = previous
+    val sameContent = old?.contentRevision == frame.contentRevision
     val records = batch.instances
-    records.begin(start)
-    if (!reuse) {
-      layout.axes(batch, frame)
-      axisBytes = records.bytes
-      axisRevision = frame.contentRevision
+    records.beginFrame()
+    buildAxes(old, frame, sameContent)
+    val sameLegends =
+        old != null &&
+            old.indicatorLegends == frame.indicatorLegends &&
+            (sameContent || old.panes == frame.panes)
+    records.section(legends, sameLegends) { layout.drawIndicatorLegends(batch, frame) }
+    records.section(decorations, sameContent || old != null && sameDecorations(old, frame)) {
+      layout.drawDecorations(batch, frame)
     }
-    layout.labels(batch, frame)
+    records.section(price, sameContent && samePrice(old, frame)) {
+      layout.drawCrosshairPrice(batch, frame)
+    }
+    // Tooltip position depends on the occupied legend rows, never on the crosshair Y.
+    records.section(
+        selection,
+        sameContent && sameLegends && sameSelection(old, frame),
+    ) {
+      layout.drawSelection(batch, frame)
+    }
+    upload(records)
+    previous = frame
+  }
+
+  private fun buildAxes(old: ChartSnapshot?, frame: ChartSnapshot, sameContent: Boolean) {
+    val records = batch.instances
+    if (old == null) layout.prepareLabels(frame.config)
+    records.section(times, sameContent || old != null && sameTimes(old, frame)) {
+      layout.drawXAxis(batch, frame)
+    }
+    records.section(
+        scales,
+        sameContent || old != null && old.width == frame.width && old.panes == frame.panes,
+    ) {
+      layout.drawYAxes(batch, frame)
+    }
+  }
+
+  private fun sameTimes(old: ChartSnapshot, frame: ChartSnapshot) =
+      old.width == frame.width &&
+          (old.panes.lastOrNull()?.plotBottom ?: old.plotBottom) ==
+              (frame.panes.lastOrNull()?.plotBottom ?: frame.plotBottom) &&
+          old.xTicks == frame.xTicks &&
+          layout.timeFormatIndex(old) == layout.timeFormatIndex(frame)
+
+  private fun sameDecorations(old: ChartSnapshot, frame: ChartSnapshot) =
+      old.plotLeft == frame.plotLeft &&
+          old.plotRight == frame.plotRight &&
+          old.plotTop == frame.plotTop &&
+          old.plotBottom == frame.plotBottom &&
+          old.height == frame.height &&
+          old.visibleMaximum == frame.visibleMaximum &&
+          old.visibleMinimum == frame.visibleMinimum &&
+          old.priceLines == frame.priceLines &&
+          old.panes.firstOrNull()?.priceScaleId == frame.panes.firstOrNull()?.priceScaleId &&
+          old.currentPriceVisible == frame.currentPriceVisible &&
+          old.currentPrice == frame.currentPrice &&
+          old.currentPriceY == frame.currentPriceY &&
+          old.currentPriceLabelColor.contentEquals(frame.currentPriceLabelColor)
+
+  private fun samePrice(old: ChartSnapshot, frame: ChartSnapshot) =
+      old.crosshairVisible == frame.crosshairVisible &&
+          old.activePaneIndex == frame.activePaneIndex &&
+          old.crosshairY == frame.crosshairY &&
+          old.crosshairPrice == frame.crosshairPrice
+
+  private fun sameSelection(old: ChartSnapshot, frame: ChartSnapshot) =
+      old.crosshairVisible == frame.crosshairVisible &&
+          (!frame.crosshairVisible ||
+              old.crosshairX == frame.crosshairX &&
+                  old.selectedCandle.contentEquals(frame.selectedCandle) &&
+                  old.selectedChange == frame.selectedChange &&
+                  old.selectedChangePercent == frame.selectedChangePercent &&
+                  old.selectedAmplitudePercent == frame.selectedAmplitudePercent &&
+                  old.selectedPercentagesValid == frame.selectedPercentagesValid)
+
+  private fun upload(records: LabelInstanceBuffer) {
     val bytes = records.bytes
     instances = bytes / LABEL_STRIDE
     val grow = bytes > capacity
@@ -123,9 +198,15 @@ internal class ChartTextRenderer(resources: Resources, private val fallback: () 
       capacity = records.capacity
       GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, capacity, null, GLES30.GL_DYNAMIC_DRAW)
     }
-    val offset = if (grow) 0 else start
-    if (bytes > offset) {
-      GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, offset, bytes - offset, records.stage(offset))
+    val offset = if (grow) 0 else records.dirtyStart
+    val end = if (grow) bytes else records.dirtyEnd
+    if (end > offset) {
+      GLES30.glBufferSubData(
+          GLES30.GL_ARRAY_BUFFER,
+          offset,
+          end - offset,
+          records.stage(offset, end),
+      )
     }
   }
 }

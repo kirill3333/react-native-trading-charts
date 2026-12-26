@@ -72,4 +72,39 @@ class ChartGlyphAtlasTest {
     assertEquals(0xff010203.toInt(), suffix.getInt(prefix + 24))
     assertEquals(axisColor, suffix.getInt(24))
   }
+
+  @Test
+  fun middleSectionSkipsStableNeighborsAndRebuildsShiftedSuffix() {
+    val records = LabelInstanceBuffer()
+    val axes = LabelInstanceBuffer.Section()
+    val price = LabelInstanceBuffer.Section()
+    val tooltip = LabelInstanceBuffer.Section()
+    fun append(color: Int) = records.put(1f, 2f, 3f, 4f, 5f, 6f, color)
+    var tooltipBuilds = 0
+    fun render(count: Int, reuse: Boolean) {
+      records.beginFrame()
+      records.section(axes, reuse) { append(1) }
+      records.section(price, false) { repeat(count) { append(2) } }
+      records.section(tooltip, reuse) {
+        tooltipBuilds++
+        append(3)
+      }
+    }
+    render(1, false)
+    records.stage(0)
+    render(1, true)
+    assertEquals(1, tooltipBuilds)
+    assertEquals(LABEL_STRIDE, records.dirtyStart)
+    assertEquals(2 * LABEL_STRIDE, records.dirtyEnd)
+    assertEquals(LABEL_STRIDE, records.stage(records.dirtyStart, records.dirtyEnd).remaining())
+    render(3, true)
+    assertEquals(2, tooltipBuilds)
+    assertEquals(5 * LABEL_STRIDE, records.dirtyEnd)
+    assertEquals(3, records.stage(0).getInt(4 * LABEL_STRIDE + 24))
+    render(0, true)
+    assertEquals(3, tooltipBuilds)
+    assertEquals(3, records.stage(0).getInt(LABEL_STRIDE + 24))
+    render(0, true)
+    assertEquals(0, records.dirtyEnd)
+  }
 }

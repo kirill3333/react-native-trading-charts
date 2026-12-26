@@ -20,14 +20,14 @@ on Android, in Simulator, and while the chart is disconnected.
   used in percentiles (most recent 4,096 per window). Missing or invalid timestamps
   still count toward writes. No valid timings produces null percentiles.
 - Writes divides the sum of the four byte counters by the actual elapsed seconds.
-  Plot (`contentBytes`), Cross (`overlayBytes`), Text (`textBytes`, all three
+  Plot (`contentBytes`), Cross (`overlayBytes`), Text (`textBytes`, all five
   instance streams) and Atlas (`atlasBytes`, full texture publications) show
   totals for the window. Only writes for completed commands count. Reusing a slot
   costs zero bytes. Cross counts the 64-byte instance payload sent through
   setVertexBytes for each visible crosshair draw or the fallback vertex upload.
   Other uniforms, padding and driver traffic are excluded.
 - Pool shows `capacityBytes`, the most recently observed combined allocated
-  capacity of all slots in the five Metal buffer pools, excluding atlas textures.
+  capacity of all slots in the seven Metal buffer pools, excluding atlas textures.
   Grows counts slot allocations and expansions in the window. A connected idle
   chart keeps its last capacity and reports zero writes and no GPU timings.
 - Completions and presentations arrive independently. Counts may differ near a
