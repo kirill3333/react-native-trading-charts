@@ -139,7 +139,7 @@ size_t VisibleCandleCount(const RenderSnapshot& snapshot) {
 void SetSnapshotCounters(benchmark::State& state,
                          const RenderSnapshot& snapshot) {
   const size_t content_float_count =
-      snapshot.content_vertices ? snapshot.content_vertices->size() : 0;
+      snapshot.content_geometry ? snapshot.content_geometry->data.size() : 0;
   state.counters["content_vertices"] =
       static_cast<double>(content_float_count / 6);
   state.counters["overlay_vertices"] =
@@ -311,7 +311,7 @@ void BM_MovingAverageCrosshairOnly(benchmark::State& state) {
     return;
   }
   const auto baseline = engine->Snapshot();
-  const auto baseline_content = baseline->content_vertices;
+  const auto baseline_content = baseline->content_geometry;
   const uint64_t baseline_content_revision = baseline->content_revision;
   std::shared_ptr<const RenderSnapshot> snapshot;
   bool alternate = false;
@@ -322,7 +322,7 @@ void BM_MovingAverageCrosshairOnly(benchmark::State& state) {
     snapshot = engine->Snapshot();
     benchmark::DoNotOptimize(snapshot.get());
   }
-  if (snapshot->content_vertices != baseline_content ||
+  if (snapshot->content_geometry != baseline_content ||
       snapshot->content_revision != baseline_content_revision) {
     state.SkipWithError("Crosshair rebuilt moving-average content");
     return;
@@ -498,19 +498,19 @@ void BM_SnapshotCrosshairOnly(benchmark::State& state) {
   auto engine = MakeEngine(visible_count);
   if (!LoadHistory(state, *engine, history)) return;
   const auto baseline = engine->Snapshot();
-  const auto baseline_content = baseline->content_vertices;
+  const auto baseline_content = baseline->content_geometry;
   const uint64_t baseline_content_revision = baseline->content_revision;
 
   engine->SetCrosshair(true, 300.0f, 240.0f);
   const auto preflight = engine->Snapshot();
-  if (preflight->content_vertices != baseline_content ||
+  if (preflight->content_geometry != baseline_content ||
       preflight->content_revision != baseline_content_revision) {
     state.SkipWithError("Crosshair snapshot rebuilt static content");
     return;
   }
   engine->SetCrosshair(false, 0.0f, 0.0f);
   const auto reset = engine->Snapshot();
-  if (reset->content_vertices != baseline_content) {
+  if (reset->content_geometry != baseline_content) {
     state.SkipWithError("Crosshair reset rebuilt static content");
     return;
   }
@@ -527,7 +527,7 @@ void BM_SnapshotCrosshairOnly(benchmark::State& state) {
     benchmark::ClobberMemory();
   }
 
-  if (last_snapshot->content_vertices != baseline_content ||
+  if (last_snapshot->content_geometry != baseline_content ||
       last_snapshot->content_revision != baseline_content_revision) {
     state.SkipWithError("Measured crosshair snapshot rebuilt static content");
     return;

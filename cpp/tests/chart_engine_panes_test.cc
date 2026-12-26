@@ -38,7 +38,7 @@ void TestSnapshotAndAutoscale() {
   assert(snapshot->visible_y_max > 20.0);
   assert(!ContentOf(*snapshot).empty());
   assert(!snapshot->x_ticks.empty());
-  assert(!snapshot->y_ticks.empty());
+  assert(snapshot->panes.front().y_tick_count > 0);
 }
 
 void TestDisplayScaleKeepsAxisDensityStable() {
@@ -80,14 +80,17 @@ void TestDisplayScaleKeepsAxisDensityStable() {
   const auto logical_snapshot = logical.Snapshot();
   const auto dense_snapshot = dense.Snapshot();
   assert(logical_snapshot->x_ticks.size() == dense_snapshot->x_ticks.size());
-  assert(logical_snapshot->y_ticks.size() == dense_snapshot->y_ticks.size());
+  assert(logical_snapshot->panes.front().y_tick_offset == 0);
+  assert(dense_snapshot->panes.front().y_tick_offset == 0);
+  assert(logical_snapshot->panes.front().y_tick_count ==
+         dense_snapshot->panes.front().y_tick_count);
   for (size_t i = 0; i < logical_snapshot->x_ticks.size(); ++i) {
     ExpectNear(logical_snapshot->x_ticks[i].value,
                dense_snapshot->x_ticks[i].value);
   }
-  for (size_t i = 0; i < logical_snapshot->y_ticks.size(); ++i) {
-    ExpectNear(logical_snapshot->y_ticks[i].value,
-               dense_snapshot->y_ticks[i].value);
+  for (size_t i = 0; i < logical_snapshot->panes.front().y_tick_count; ++i) {
+    ExpectNear(logical_snapshot->pane_y_ticks[i].value,
+               dense_snapshot->pane_y_ticks[i].value);
   }
 }
 
@@ -130,7 +133,7 @@ void TestFlatRangeUsesMinMove() {
   const double raw_range = raw_max - raw_min;
   ExpectNear(snapshot->visible_y_min, raw_min - raw_range * 0.1 / 0.7);
   ExpectNear(snapshot->visible_y_max, raw_max + raw_range * 0.2 / 0.7);
-  assert(!snapshot->y_ticks.empty());
+  assert(snapshot->panes.front().y_tick_count > 0);
 }
 
 void TestCustomScaleMargins() {
@@ -1214,7 +1217,8 @@ void TestViewportInDataGapReportsEmptyRange() {
   // No candle quads are tessellated for the main series: content contains
   // only the grid and the dashed current-price line.
   const size_t content_quads = ContentOf(*snapshot).size() / (size_t{6} * 6);
-  const size_t grid_quads = snapshot->x_ticks.size() + snapshot->y_ticks.size();
+  const size_t grid_quads =
+      snapshot->x_ticks.size() + snapshot->panes.front().y_tick_count;
   const size_t dash_quads = content_quads - grid_quads;
   const size_t expected_dashes =
       static_cast<size_t>(std::ceil(snapshot->plot.Width() / 6.0f));
@@ -1375,7 +1379,7 @@ void TestPreparedSnapshotPreservesDenseSignedBarsAndRejectsStaleWork() {
   const auto selected = prepared.Snapshot();
   assert(selected->revision == prepared.Revision());
   assert(selected->crosshair_visible);
-  assert(selected->content_vertices == snapshot->content_vertices);
+  assert(selected->content_geometry == snapshot->content_geometry);
   assert(selected->selected_candle.timestamp > 0);
 
   // Reuse the workspace after a series change. Alpha blending requires

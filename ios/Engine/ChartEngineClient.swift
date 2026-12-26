@@ -107,18 +107,53 @@ struct ChartRenderFrame {
   var visibleMaximum: NativePriceExtremum { handle.VisibleMaximum() }
   var visibleMinimum: NativePriceExtremum { handle.VisibleMinimum() }
 
-  var contentVertexCount: Int { Int(handle.ContentVerticesCount()) }
+  var contentFloatCount: Int { Int(handle.ContentFloatCount()) }
+  var triangleFloatCount: Int { Int(handle.TriangleFloatCount()) }
+  var drawBatchCount: Int { Int(handle.DrawBatchCount()) }
+
+  enum PrimitiveKind { case triangles, ring, paletteRect, candle, stroke, sdfCandle, fillSpan }
+
+  struct DrawBatch {
+    let kind: PrimitiveKind
+    let firstFloat: Int
+    let count: Int
+    var first: SIMD4<Float>
+    var second: SIMD4<Float>
+    let clip: SIMD4<Float>
+    let stroke: SIMD4<Float>
+  }
+
+  func drawBatch(at index: Int) -> DrawBatch {
+    let batch = handle.DrawBatchAt(index)
+    let kind: PrimitiveKind
+    switch batch.kind {
+    case .triangles: kind = .triangles
+    case .ring: kind = .ring
+    case .paletteRect: kind = .paletteRect
+    case .candle: kind = .candle
+    case .stroke: kind = .stroke
+    case .sdfCandle: kind = .sdfCandle
+    case .fillSpan: kind = .fillSpan
+    default: preconditionFailure("Unknown geometry primitive")
+    }
+    return DrawBatch(
+      kind: kind, firstFloat: Int(batch.first_float), count: Int(batch.count),
+      first: SIMD4(batch.first.x, batch.first.y, batch.first.z, batch.first.w),
+      second: SIMD4(batch.second.x, batch.second.y, batch.second.z, batch.second.w),
+      clip: SIMD4(batch.clip.x, batch.clip.y, batch.clip.z, batch.clip.w),
+      stroke: SIMD4(batch.stroke.x, batch.stroke.y, batch.stroke.z, batch.stroke.w)
+    )
+  }
+
+  var crosshairInstances: trading_charts.CrosshairInstances { handle.CrosshairBatch() }
   var overlayVertexCount: Int { Int(handle.OverlayVerticesCount()) }
   var xTickCount: Int { Int(handle.XTickCount()) }
-  var yTickCount: Int { Int(handle.YTickCount()) }
-  var paneYTickCount: Int { Int(handle.PaneYTickCount()) }
   var paneCount: Int { Int(handle.PaneCount()) }
   var indicatorLegendCount: Int { Int(handle.IndicatorLegendCount()) }
   var crosshairSeriesValueCount: Int { Int(handle.CrosshairSeriesValueCount()) }
   var priceLineCount: Int { Int(handle.PriceLineCount()) }
 
   func xTick(at index: Int) -> NativeAxisTick { handle.XTickAt(index) }
-  func yTick(at index: Int) -> NativeAxisTick { handle.YTickAt(index) }
   func paneYTick(at index: Int) -> NativeAxisTick { handle.PaneYTickAt(index) }
   func pane(at index: Int) -> NativePaneSnapshot { handle.PaneAt(index) }
   func indicatorLegend(at index: Int) -> NativeIndicatorLegend {
@@ -137,7 +172,7 @@ struct ChartRenderFrame {
   ) rethrows -> Result {
     try withExtendedLifetime(handle) {
       let pointer = trading_charts.swift_interop.ContentVerticesData(handle)
-      return try body(UnsafeBufferPointer(start: pointer, count: contentVertexCount))
+      return try body(UnsafeBufferPointer(start: pointer, count: contentFloatCount))
     }
   }
 
@@ -152,7 +187,16 @@ struct ChartRenderFrame {
 }
 
 final class ChartEngineClient {
-  private var handle = trading_charts.swift_interop.ChartEngineHandle()
+  private var handle: trading_charts.swift_interop.ChartEngineHandle
+
+  init(
+    rings: Bool, paletteRects: Bool, candles: Bool, strokes: Bool, sdfCandles: Bool, fillSpans: Bool,
+    crosshairInstances: Bool
+  ) {
+    handle = trading_charts.swift_interop.ChartEngineHandle(
+      rings, paletteRects, candles, strokes, sdfCandles, fillSpans, crosshairInstances
+    )
+  }
 
   func applyConfiguration(_ configuration: ResolvedChartConfiguration) -> NativeUpdateStatus {
     var series = trading_charts.swift_interop.SeriesVector()
@@ -244,8 +288,8 @@ final class ChartEngineClient {
     return index >= 0 ? Int(index) : nil
   }
 
-  func setSize(width: Float, height: Float) {
-    handle.SetSize(width, height)
+  func setSize(width: Float, height: Float, drawableWidth: Float) {
+    handle.SetSize(width, height, drawableWidth)
   }
 
   @discardableResult

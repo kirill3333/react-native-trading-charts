@@ -17,9 +17,10 @@ internal class ContentVertexBufferPool(slotCount: Int = DEFAULT_SLOT_COUNT) {
 
     fun ensureCapacity(requiredBytes: Int) {
       if (buffer.capacity() >= requiredBytes) return
-      val doubled = buffer.capacity().toLong() * 2L
-      val nextCapacity = maxOf(requiredBytes.toLong(), doubled).coerceAtMost(Int.MAX_VALUE.toLong())
-      buffer = allocate(nextCapacity.toInt())
+      // Leave room for small variations in visible geometry after a zoom.
+      // Bound retained slack in each of the three slots to 25% at growth.
+      val capacity = requiredBytes.toLong() + requiredBytes / 4
+      buffer = allocate(capacity.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
     }
 
     companion object {
@@ -36,11 +37,18 @@ internal class ContentVertexBufferPool(slotCount: Int = DEFAULT_SLOT_COUNT) {
   }
 
   @Synchronized
-  fun acquire(floatCount: Int, contentRevision: Long): ContentVertexBufferLease? {
-    require(floatCount >= 0) { "Content vertex count must not be negative" }
+  fun acquire(
+      floatCount: Int,
+      contentRevision: Long,
+      batchCount: Int = 0,
+  ): ContentVertexBufferLease? {
+    require(floatCount >= 0 && batchCount >= 0) { "Negative content size" }
     val requiredBytes =
         try {
-          Math.multiplyExact(floatCount, Float.SIZE_BYTES)
+          Math.addExact(
+              Math.multiplyExact(floatCount, Float.SIZE_BYTES),
+              Math.multiplyExact(batchCount, DRAW_BATCH_BYTES),
+          )
         } catch (error: ArithmeticException) {
           throw IllegalArgumentException("Content vertex buffer is too large", error)
         }
@@ -48,7 +56,7 @@ internal class ContentVertexBufferPool(slotCount: Int = DEFAULT_SLOT_COUNT) {
     slot.ensureCapacity(requiredBytes)
     slot.leased = true
     slot.buffer.clear()
-    return ContentVertexBufferLease(this, slot, floatCount, contentRevision)
+    return ContentVertexBufferLease(this, slot, floatCount, contentRevision, requiredBytes)
   }
 
   @Synchronized
@@ -62,12 +70,16 @@ internal class ContentVertexBufferPool(slotCount: Int = DEFAULT_SLOT_COUNT) {
   }
 }
 
+// PackedDrawBatch in chart_engine_jni.cc contains three integers and four vec4 uniforms.
+internal const val DRAW_BATCH_BYTES = 76
+
 internal class ContentVertexBufferLease
 internal constructor(
     private val pool: ContentVertexBufferPool,
     private val slot: ContentVertexBufferPool.Slot,
     val floatCount: Int,
     val contentRevision: Long,
+    val byteCount: Int,
 ) {
   private val released = AtomicBoolean(false)
 
@@ -82,6 +94,12 @@ internal constructor(
       position(0)
       limit(floatCount * Float.SIZE_BYTES)
     }
+  }
+
+  /** GL thread only. Absolute reads from the command tail never enter the VBO. */
+  fun commands(): ByteBuffer {
+    check(!released.get()) { "Content buffer lease is already released" }
+    return slot.buffer.apply { limit(byteCount) }
   }
 
   fun release() {

@@ -815,7 +815,7 @@ void TestResetForReuseStartsNewChart() {
   const auto old_snapshot = engine.Snapshot();
   assert(old_snapshot->crosshair_visible);
   assert(old_snapshot->price_lines.size() == 1);
-  const auto old_vertices = *old_snapshot->content_vertices;
+  const auto old_vertices = old_snapshot->content_geometry->data;
 
   ExpectContentMutation(engine, [&] { engine.ResetForReuse(); });
   const auto empty = engine.Snapshot();
@@ -855,10 +855,10 @@ void TestResetForReuseStartsNewChart() {
   ExpectNear(reused->panes[1].height_weight, 1.0);
   ExpectNear(reused->visible_x_min, expected->visible_x_min);
   ExpectNear(reused->visible_x_max, expected->visible_x_max);
-  assert(*reused->content_vertices == *expected->content_vertices);
+  assert(reused->content_geometry->data == expected->content_geometry->data);
   assert(reused->overlay_vertices == expected->overlay_vertices);
   assert(old_snapshot->price_lines.front().id == "old-chart");
-  assert(*old_snapshot->content_vertices == old_vertices);
+  assert(old_snapshot->content_geometry->data == old_vertices);
 
   // Reusing the same IDs and receiving older trades must work in a new
   // lifetime.

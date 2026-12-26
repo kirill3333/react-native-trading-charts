@@ -13,6 +13,13 @@ final class ChartVertexBufferPool<Buffer> {
     fileprivate(set) var readers = 0
   }
 
+#if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS
+  // Per acquisition, never stored on a slot shared by multiple GPU readers.
+  private(set) var uploadedBytes = 0
+  private(set) var capacityBytes = 0
+  private(set) var growths = 0
+#endif
+
   private let slots = (0..<ChartFrameFlightState.limit).map { _ in Slot() }
   private let allocate: (Int) -> Buffer?
 
@@ -27,6 +34,10 @@ final class ChartVertexBufferPool<Buffer> {
   ) -> Slot? {
     precondition(Thread.isMainThread)
     precondition(byteCount >= 0)
+#if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS
+    uploadedBytes = 0
+    growths = 0
+#endif
     if let slot = slots.first(where: { $0.revision == revision }) {
       slot.readers += 1
       return slot
@@ -36,6 +47,10 @@ final class ChartVertexBufferPool<Buffer> {
       let capacity = byteCount + 4_096
       guard let buffer = allocate(capacity) else { return nil }
       slot.buffer = buffer
+#if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS
+      capacityBytes += capacity - slot.capacity
+      growths = 1
+#endif
       slot.capacity = capacity
     }
     // Upload may overwrite an old revision even if it subsequently fails.
@@ -43,6 +58,9 @@ final class ChartVertexBufferPool<Buffer> {
     if byteCount > 0 {
       guard let buffer = slot.buffer, upload(buffer) else { return nil }
     }
+#if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS
+    uploadedBytes = byteCount
+#endif
     slot.revision = revision
     slot.readers = 1
     return slot

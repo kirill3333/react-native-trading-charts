@@ -14,6 +14,7 @@
 #include "cpp/chart_engine.h"
 #include "cpp/internal/render_snapshot_builder.h"
 #include "cpp/internal/series_geometry.h"
+#include "cpp/internal/triangle_geometry.h"
 
 namespace trading_charts::internal {
 
@@ -68,18 +69,11 @@ inline Color WithAlpha(Color color, float value) {
   return color;
 }
 
-void EmitDashedVertical(std::vector<float>& out, float x, float top,
-                        float bottom, float display_scale, const Color& color);
-
-void EmitDashedHorizontal(std::vector<float>& out, float y, float left,
-                          float right, float display_scale, const Color& color);
-
 class RenderSnapshotBuilder {
  public:
   explicit RenderSnapshotBuilder(const SnapshotBuildInput& input)
       : input_(input),
         snapshot_(std::make_shared<RenderSnapshot>()),
-        content_vertices_(std::make_shared<std::vector<float>>()),
         lower_(input.candles.begin()),
         upper_(input.candles.end()),
         minimum_candle_(input.candles.begin()),
@@ -196,22 +190,23 @@ class RenderSnapshotBuilder {
   }
 
   void AddHistogramGeometry(size_t index, size_t pane_index);
-  void AddHistogramBar(size_t pane_index, float x, double value,
-                       const Color& color);
 
-  Color MacdHistogramColor(const SeriesData& series, size_t index) const {
+  static RectPalette HistogramPalette(const SeriesConfig& config) {
+    if (config.source == SeriesSource::kOhlcvVolume) {
+      return {config.up, config.down};
+    }
+    if (config.source == SeriesSource::kOhlcvMacd) {
+      return {config.macd_positive_increasing, config.macd_positive_decreasing,
+              config.macd_negative_increasing, config.macd_negative_decreasing};
+    }
+    return {config.color};
+  }
+
+  static size_t MacdHistogramIndex(const SeriesData& series, size_t index) {
     const double value = series.histogram[index].value;
-    if (index == 0) {
-      return value >= 0.0 ? series.config.macd_positive_increasing
-                          : series.config.macd_negative_decreasing;
-    }
-    const double previous = series.histogram[index - 1].value;
-    if (value >= 0.0) {
-      return value > previous ? series.config.macd_positive_increasing
-                              : series.config.macd_positive_decreasing;
-    }
-    return value > previous ? series.config.macd_negative_increasing
-                            : series.config.macd_negative_decreasing;
+    const bool increasing =
+        index == 0 ? value >= 0.0 : value > series.histogram[index - 1].value;
+    return (value >= 0.0 ? 0U : 2U) + (increasing ? 0U : 1U);
   }
 
   template <typename Callback>
@@ -226,9 +221,8 @@ class RenderSnapshotBuilder {
           series_windows_[series_index], *source,
           input_.config.logical_spacing && source != &input_.candles,
           [&](const Candle& candle, double domain) {
-            callback(domain, candle.volume,
-                     candle.close >= candle.open ? series.config.up
-                                                 : series.config.down);
+            const bool up = candle.close >= candle.open;
+            callback(domain, candle.volume, up ? 0U : 1U);
           });
       return;
     }
@@ -238,12 +232,12 @@ class RenderSnapshotBuilder {
     VisitVisibleSamplesWithX(
         window, series.histogram, input_.config.logical_spacing,
         [&](const HistogramPoint& point, double domain) {
-          const Color color =
+          const size_t color =
               series.config.source == SeriesSource::kOhlcvMacd
-                  ? MacdHistogramColor(
+                  ? MacdHistogramIndex(
                         series,
                         static_cast<size_t>(&point - series.histogram.data()))
-                  : series.config.color;
+                  : 0;
           callback(domain, point.value, color);
         });
   }
@@ -255,21 +249,22 @@ class RenderSnapshotBuilder {
   void AddBollSeriesGeometry(size_t index, bool fill);
   void AddBollFills();
   void AddAdditionalSeriesGeometry();
-  void AddPaneSeparators();
+  void AddPaneSeparators(RectWriter& rectangles);
   void BuildPriceLines();
-  void AddPriceLineGeometry();
+  void AddPriceLineGeometry(RectWriter& rectangles);
   void SetLineEndpoint();
-  void AddCurrentPriceGeometry();
+  void AddCurrentPriceGeometry(RectWriter& rectangles);
   void BuildMacdLegend(const SeriesData& series,
                        std::optional<double> timestamp,
                        IndicatorLegend& legend) const;
   void BuildIndicatorLegends();
   void SelectCrosshairSeriesValues(double timestamp);
   void AddCrosshair();
+  void AddCrosshairGeometry(const Rect& active_plot);
 
   const SnapshotBuildInput& input_;
   std::shared_ptr<RenderSnapshot> snapshot_;
-  std::shared_ptr<std::vector<float>> content_vertices_;
+  std::shared_ptr<GeometryBuffer> geometry_;
   CandleIterator lower_;
   CandleIterator upper_;
   CandleIterator minimum_candle_;

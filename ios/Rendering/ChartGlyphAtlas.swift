@@ -50,6 +50,9 @@ final class ChartGlyphAtlas {
     space: usesColor ? CGColorSpaceCreateDeviceRGB() : CGColorSpaceCreateDeviceGray(),
     bitmapInfo: (usesColor ? CGImageAlphaInfo.premultipliedLast : .none).rawValue)
   private var texture: MTLTexture?
+#if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS
+  var pendingTextureBytes: Int { texture == nil ? rowBytes * side : 0 }
+#endif
   var glyphCount: Int { entries.count }
 
   init(scale: CGFloat, side: Int = 512, usesColor: Bool = false) {

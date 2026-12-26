@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -21,6 +22,41 @@
 #include "cpp/internal/trading_time.h"
 #include "cpp/internal/triangle_geometry.h"
 
+namespace trading_charts {
+
+void GeometryBuffer::CommitTriangles(size_t end) {
+  if (end == committed_) {
+    return;
+  }
+  assert(end > committed_ && end <= data.size());
+  const size_t floats = end - committed_;
+  assert(floats % (3 * internal::kFloatsPerVertex) == 0);
+  batches.push_back({PrimitiveKind::kTriangles, committed_,
+                     floats / internal::kFloatsPerVertex});
+  triangle_floats += floats;
+  committed_ = end;
+}
+
+void GeometryBuffer::CommitInstances(PrimitiveKind kind, size_t first_float,
+                                     DrawParams first, DrawParams second,
+                                     DrawParams clip, DrawParams stroke) {
+  assert(kind != PrimitiveKind::kTriangles);
+  if (first_float == data.size()) {
+    return;
+  }
+  CommitTriangles(first_float);
+  const size_t stride = PrimitiveStride(kind);
+  const size_t floats = data.size() - first_float;
+  assert(floats % stride == 0);
+  batches.push_back(
+      {kind, first_float, floats / stride, first, second, clip, stroke});
+  committed_ = data.size();
+}
+
+void GeometryBuffer::Finish() { CommitTriangles(data.size()); }
+
+}  // namespace trading_charts
+
 namespace trading_charts::internal {
 
 namespace {
@@ -35,13 +71,92 @@ constexpr float kPriceLineDashGap = 3.0f;
 constexpr float kMinimumHistogramPixelHeight = 1.0f;
 constexpr size_t kRsiBandQuadCount = 1;
 constexpr size_t kRsiBoundaryLineCount = 2;
-constexpr size_t kSolidCrosshairLineCount = 2;
 
-bool IsHorizontallyOutsidePlot(float center_x, float half_width,
-                               const Rect& plot) {
-  const float left_edge = center_x - half_width;
-  const float right_edge = center_x + half_width;
-  return right_edge < plot.left || left_edge > plot.right;
+// Bars have equal widths and arrive left to right. When the left edge stays
+// between the same two pixel centers, a later bar covers every column of an
+// earlier one. Avoid edges near a sample center (rasterizer rounding).
+void TrimVolumeOverdraw(std::vector<float>& data, size_t first,
+                        const Rect& plot, float alpha, float pixels_per_point) {
+  constexpr size_t kLevels = 32;
+  constexpr float kSampleGuard = 1.0f / 64.0f;
+  if (!(pixels_per_point > 0 && plot.Height() > 0 && alpha >= 0.25f &&
+        alpha < 1)) {
+    return;
+  }
+  // Bound the residual influence of the trimmed prefix to 2^-24 in
+  // source-over compositing. Use the more transparent of the two colors.
+  const auto layers = static_cast<size_t>(
+      std::ceil(-24.0 / std::log2(1.0 - static_cast<double>(alpha))));
+  const float columns = plot.Width() * pixels_per_point;
+  const size_t bar_count = (data.size() - first) / kRectStride;
+  if (static_cast<float>(bar_count) <= columns * static_cast<float>(layers)) {
+    return;
+  }
+
+  // Count tops in vertical bands. Round each occluder's top down the screen
+  // to the end of its band, so we only count fully covered bands. The
+  // cutoff moves monotonically upwards within each column.
+  std::array<size_t, kLevels> histogram{};
+  const float step = plot.Height() / static_cast<float>(kLevels);
+  float column = -1;
+  float next_left = plot.right;
+  float next_top = plot.bottom;
+  size_t cutoff = kLevels;
+  size_t above = 0;
+  size_t write = data.size();
+  for (size_t end = data.size(); end > first;) {
+    end -= kRectStride;
+    const float left = data[end];
+    const float top = data[end + 1];
+    float right = data[end + 2];
+    float bottom = data[end + 3];
+    const float edge = left * pixels_per_point + 0.5f;
+    const float cell = std::floor(edge);
+    if (cell != column) {
+      // The completed column can also cover the right-hand portion of
+      // older bars. Split at the pixel boundary, never at a sample center.
+      if (cutoff < kLevels) {
+        next_left = column / pixels_per_point;
+        next_top = plot.top + step * static_cast<float>(cutoff);
+      } else {
+        next_top = plot.bottom;
+      }
+      column = cell;
+      cutoff = kLevels;
+      above = 0;
+      histogram.fill(0);
+    }
+    const float fraction = edge - cell;
+    if (fraction > kSampleGuard && fraction < 1 - kSampleGuard) {
+      if (cutoff < kLevels) {
+        bottom = std::min(bottom, plot.top + step * static_cast<float>(cutoff));
+      }
+      if (top >= bottom) {
+        continue;
+      }
+      const auto band = static_cast<size_t>((top - plot.top) / step);
+      if (band < cutoff) {
+        ++histogram[band];
+        ++above;
+        while (cutoff > 0 && above - histogram[cutoff - 1] >= layers) {
+          above -= histogram[--cutoff];
+        }
+      }
+    }
+    if (top >= next_top) {
+      right = std::min(right, next_left);
+    }
+    write -= kRectStride;
+    data[write] = left;
+    data[write + 1] = top;
+    data[write + 2] = right;
+    data[write + 3] = bottom;
+    data[write + 4] = data[end + 4];
+  }
+  if (write != first) {
+    data.erase(data.begin() + static_cast<std::ptrdiff_t>(first),
+               data.begin() + static_cast<std::ptrdiff_t>(write));
+  }
 }
 
 // Fewer overlapping translucent bars would darken the volume pane. Keep
@@ -68,32 +183,73 @@ size_t SegmentCount(float start, float end, float step) {
   return static_cast<size_t>(std::ceil((end - start) / step));
 }
 
-}  // namespace
-
-void EmitDashedHorizontal(std::vector<float>& out, float y, float left,
-                          float right, float display_scale,
-                          const Color& color) {
-  const float dash = kDashLength * display_scale;
-  const float gap = kDashGap * display_scale;
+void AppendHorizontalDashes(RectWriter& rectangles, float y, float left,
+                            float right, float dash, float gap, size_t index) {
   float x = left;
   const size_t segment_count = SegmentCount(left, right, dash + gap);
   for (size_t segment = 0; segment < segment_count; ++segment) {
-    AppendQuad(out, x, y - kOnePixelLineHalfWidth, std::min(x + dash, right),
-               y + kOnePixelLineHalfWidth, color);
+    rectangles.Append(x, y - kOnePixelLineHalfWidth, std::min(x + dash, right),
+                      y + kOnePixelLineHalfWidth, index);
     x += dash + gap;
   }
 }
 
-void EmitDashedVertical(std::vector<float>& out, float x, float top,
-                        float bottom, float display_scale, const Color& color) {
-  const float dash = kDashLength * display_scale;
-  const float gap = kDashGap * display_scale;
-  float y = top;
-  const size_t segment_count = SegmentCount(top, bottom, dash + gap);
-  for (size_t segment = 0; segment < segment_count; ++segment) {
-    AppendQuad(out, x - kOnePixelLineHalfWidth, y, x + kOnePixelLineHalfWidth,
-               std::min(y + dash, bottom), color);
-    y += dash + gap;
+void EmitDashedHorizontal(std::vector<float>& out, float y, float left,
+                          float right, float display_scale,
+                          const Color& color) {
+  RectWriter rectangles(out, {color});
+  AppendHorizontalDashes(rectangles, y, left, right,
+                         kDashLength * display_scale, kDashGap * display_scale,
+                         0);
+}
+
+}  // namespace
+
+void RenderSnapshotBuilder::AddCrosshairGeometry(const Rect& active_plot) {
+  const auto& config = input_.config;
+  const Color color = WithAlpha(config.crosshair, config.crosshair_opacity);
+  const float x = snapshot_->crosshair_x;
+  const float y = snapshot_->crosshair_y;
+  const float top = config.crosshair_dashed ? snapshot_->panes.front().plot.top
+                                            : snapshot_->plot.top;
+  const float bottom = snapshot_->panes.back().plot.bottom;
+  const float dash =
+      config.crosshair_dashed ? kDashLength * config.display_scale : 0;
+  const float step =
+      config.crosshair_dashed ? dash + kDashGap * config.display_scale : 0;
+  const size_t vertical =
+      config.crosshair_dashed ? SegmentCount(top, bottom, step) : 1;
+  const size_t horizontal =
+      config.crosshair_dashed
+          ? SegmentCount(active_plot.left, active_plot.right, step)
+          : 1;
+  constexpr float kHalf = kOnePixelLineHalfWidth;
+  if (input_.capabilities.crosshair_instances) {
+    snapshot_->crosshair_instances = {
+        {x - kHalf, x + kHalf, top, bottom},
+        {y - kHalf, y + kHalf, active_plot.left, active_plot.right},
+        {static_cast<float>(vertical), static_cast<float>(horizontal), dash,
+         step},
+        {color.r, color.g, color.b, color.a}};
+    return;
+  }
+
+  auto& out = snapshot_->overlay_vertices;
+  out.reserve((vertical + horizontal) * kFloatsPerQuad);
+  float start = top;
+  for (size_t i = 0; i < vertical; ++i) {
+    AppendQuad(
+        out, x - kHalf, start, x + kHalf,
+        config.crosshair_dashed ? std::min(start + dash, bottom) : bottom,
+        color);
+    start += step;
+  }
+  if (config.crosshair_dashed) {
+    EmitDashedHorizontal(out, y, active_plot.left, active_plot.right,
+                         config.display_scale, color);
+  } else {
+    AppendQuad(out, active_plot.left, y - kHalf, active_plot.right, y + kHalf,
+               color);
   }
 }
 
@@ -128,27 +284,52 @@ void RenderSnapshotBuilder::VisitKdjLines(size_t index, size_t pane,
 
 void RenderSnapshotBuilder::ReserveGeometry() {
   const SeriesGeometryInput series_input = BuildSeriesGeometryInput();
+  const bool rectangles = input_.capabilities.palette_rects;
+  const size_t rect_stride = rectangles ? kRectStride : kFloatsPerQuad;
+  size_t instance_batches = rectangles ? 1 : 0;  // grid
+  if (UseCandleInstances(series_input.config, input_.capabilities) ||
+      (rectangles && series_input.config.series_type == SeriesType::kBar)) {
+    ++instance_batches;
+  }
+  const auto fill_batches = [&](SeriesType type) -> size_t {
+    if (!input_.capabilities.fill_spans) {
+      return 0;
+    }
+    // Room for a gradient on either side of a baseline and clipped ends.
+    return type == SeriesType::kBaseline
+               ? 2U
+               : (type == SeriesType::kArea ? 1U : 0U);
+  };
+  instance_batches += fill_batches(series_input.config.series_type);
+  const bool strokes = input_.capabilities.strokes;
+  if (strokes && IsLineLikeSeries(series_input.config.series_type)) {
+    instance_batches +=
+        series_input.config.series_type == SeriesType::kBaseline ? 2 : 1;
+  }
   size_t float_count =
       (snapshot_->x_ticks.size() + snapshot_->pane_y_ticks.size()) *
-          kFloatsPerQuad +
-      SeriesGeometryFloatCapacity(series_input);
-  // Pane separators.
-  float_count += snapshot_->panes.size() * kFloatsPerQuad;
-  // Current price dashed line.
-  if (input_.config.show_current_price) {
-    const float price_line_step = (kPriceLineDashLength + kPriceLineDashGap) *
-                                  input_.config.display_scale;
-    float_count += SegmentCount(snapshot_->plot.left, snapshot_->plot.right,
-                                price_line_step) *
-                   kFloatsPerQuad;
+          rect_stride +
+      SeriesGeometryFloatCapacity(series_input, input_.capabilities);
+  const size_t separators = snapshot_->panes.size() - 1;
+  const size_t levels = snapshot_->price_lines.size();
+  const float scale = input_.config.display_scale;
+  float_count += separators * rect_stride;
+  if (rectangles) {
+    const size_t colors = (separators > 0 ? 1U : 0U) + levels +
+                          (input_.config.show_current_price ? 1U : 0U);
+    constexpr size_t kColors = RectPalette{}.size();
+    instance_batches += (colors + kColors - 1) / kColors;
   }
-  const float dashed_line_step =
-      (kDashLength + kDashGap) * input_.config.display_scale;
-  for (const PriceLineSnapshot& price_line : snapshot_->price_lines) {
-    (void)price_line;
-    float_count += SegmentCount(snapshot_->plot.left, snapshot_->plot.right,
-                                dashed_line_step) *
-                   kFloatsPerQuad;
+  const auto dash_count = [&](float dash, float gap) {
+    return SegmentCount(snapshot_->plot.left, snapshot_->plot.right,
+                        dash * scale + gap * scale);
+  };
+  if (input_.config.show_current_price) {
+    float_count +=
+        dash_count(kPriceLineDashLength, kPriceLineDashGap) * rect_stride;
+  }
+  if (levels > 0) {
+    float_count += levels * dash_count(kDashLength, kDashGap) * rect_stride;
   }
   for (size_t index = 0; index < input_.additional_series.size(); ++index) {
     const SeriesData& series = input_.additional_series[index];
@@ -160,10 +341,14 @@ void RenderSnapshotBuilder::ReserveGeometry() {
     const size_t resolved_pane_index = *pane_index;
     const SeriesWindow& window = series_windows_[index];
     if (series.config.source == SeriesSource::kOhlcvKdj) {
-      VisitKdjLines(index, resolved_pane_index,
-                    [&](const SeriesGeometryInput& line) {
-                      float_count += SeriesGeometryFloatCapacity(line);
-                    });
+      VisitKdjLines(
+          index, resolved_pane_index, [&](const SeriesGeometryInput& line) {
+            float_count +=
+                SeriesGeometryFloatCapacity(line, input_.capabilities);
+            if (strokes) {
+              ++instance_batches;
+            }
+          });
       continue;
     }
     if (IsFixedOscillator(series.config.source)) {
@@ -171,18 +356,32 @@ void RenderSnapshotBuilder::ReserveGeometry() {
       const float step = (kDashLength + kDashGap) * input_.config.display_scale;
       const size_t boundary_segment_count =
           SegmentCount(pane_plot.left, pane_plot.right, step);
-      float_count +=
-          (kRsiBandQuadCount + kRsiBoundaryLineCount * boundary_segment_count) *
-          kFloatsPerQuad;
+      if (rectangles) {
+        ++instance_batches;
+      }
+      float_count += kRsiBandQuadCount * rect_stride +
+                     kRsiBoundaryLineCount * boundary_segment_count *
+                         (strokes ? PrimitiveStride(PrimitiveKind::kStroke)
+                                  : kFloatsPerQuad);
+      if (strokes) {
+        ++instance_batches;
+      }
     }
     if (series.config.source == SeriesSource::kOhlcvMacd) {
+      if (strokes) {
+        instance_batches += 2;
+      }
       const SeriesWindow signal_window =
           VisibleWindowFor(series.signal_candles);
       const SeriesWindow histogram_window = VisibleWindowFor(series.histogram);
-      float_count += (HistogramCapacity(series.config, histogram_window,
-                                        snapshot_->plot.Width()) +
-                      1) *
-                     kFloatsPerQuad;
+      if (rectangles) {
+        ++instance_batches;
+      }
+      float_count +=
+          HistogramCapacity(series.config, histogram_window,
+                            snapshot_->plot.Width()) *
+              rect_stride +
+          (strokes ? PrimitiveStride(PrimitiveKind::kStroke) : kFloatsPerQuad);
       ChartConfig signal_config = input_.config;
       signal_config.series_type = SeriesType::kLine;
       signal_config.line_width = series.config.macd_signal_line_width;
@@ -197,29 +396,41 @@ void RenderSnapshotBuilder::ReserveGeometry() {
       if (signal_last < series.signal_candles.size()) {
         ++signal_last;
       }
-      float_count += SeriesGeometryFloatCapacity(SeriesGeometryInput{
-          signal_config,
-          series.signal_candles,
-          signal_first,
-          signal_last,
-          snapshot_->panes[resolved_pane_index].plot,
-          input_.visible_x_min,
-          input_.visible_x_max,
-          pane_y_min_[resolved_pane_index],
-          pane_y_max_[resolved_pane_index],
-          input_.config.logical_spacing ? &input_.candles : nullptr,
-          true,
-      });
+      float_count += SeriesGeometryFloatCapacity(
+          SeriesGeometryInput{
+              signal_config,
+              series.signal_candles,
+              signal_first,
+              signal_last,
+              snapshot_->panes[resolved_pane_index].plot,
+              input_.visible_x_min,
+              input_.visible_x_max,
+              pane_y_min_[resolved_pane_index],
+              pane_y_max_[resolved_pane_index],
+              input_.config.logical_spacing ? &input_.candles : nullptr,
+              true,
+          },
+          input_.capabilities);
     }
     if (series.config.type == SeriesType::kHistogram) {
+      if (rectangles) {
+        ++instance_batches;
+      }
       float_count +=
           HistogramCapacity(series.config, window, snapshot_->plot.Width()) *
-          kFloatsPerQuad;
+          rect_stride;
       continue;
     }
     if (series.config.source == SeriesSource::kOhlcvSar) {
-      float_count += SarGeometryFloatCapacity(
-          BuildSarGeometryInput(index, resolved_pane_index));
+      if (input_.capabilities.rings) {
+        ++instance_batches;
+        float_count +=
+            std::min(window.last - window.first, kMaxVisibleSamples) *
+            kFloatsPerVertex;
+      } else {
+        float_count += SarGeometryFloatCapacity(
+            BuildSarGeometryInput(index, resolved_pane_index));
+      }
       continue;
     }
     if (series.config.source == SeriesSource::kOhlcvBoll) {
@@ -228,18 +439,39 @@ void RenderSnapshotBuilder::ReserveGeometry() {
       for (const IndicatorLineStyle* style :
            {&series.config.boll_upper, &series.config.boll_middle,
             &series.config.boll_lower}) {
+        if (strokes) {
+          ++instance_batches;
+        }
         ChartConfig line_config = input_.config;
         line_config.series_type = SeriesType::kLine;
         line_config.line_width = style->width;
         line_config.line_dashed = style->dashed;
-        float_count += SeriesGeometryFloatCapacity(SeriesGeometryInput{
-            line_config, series.candles, first, last,
-            snapshot_->panes[resolved_pane_index].plot, input_.visible_x_min,
-            input_.visible_x_max, pane_y_min_[resolved_pane_index],
-            pane_y_max_[resolved_pane_index],
-            input_.config.logical_spacing ? &input_.candles : nullptr, true});
+        line_config.line_source = style == &series.config.boll_upper
+                                      ? OhlcValueSource::kHigh
+                                      : (style == &series.config.boll_lower
+                                             ? OhlcValueSource::kLow
+                                             : OhlcValueSource::kClose);
+        line_config.line_gap_threshold_ms = series.config.line_gap_threshold_ms;
+        float_count += BollStrokeFloatCapacity(
+            SeriesGeometryInput{
+                line_config, series.candles, first, last,
+                snapshot_->panes[resolved_pane_index].plot,
+                input_.visible_x_min, input_.visible_x_max,
+                pane_y_min_[resolved_pane_index],
+                pane_y_max_[resolved_pane_index],
+                input_.config.logical_spacing ? &input_.candles : nullptr,
+                true},
+            input_.capabilities);
       }
-      float_count += (last - first) * kFloatsPerQuad;
+      if (series.config.boll_fill_enabled) {
+        const bool spans = input_.capabilities.fill_spans;
+        if (spans) {
+          ++instance_batches;
+        }
+        float_count +=
+            (last - first) * (spans ? PrimitiveStride(PrimitiveKind::kFillSpan)
+                                    : kFloatsPerQuad);
+      }
       continue;
     }
     ChartConfig config = input_.config;
@@ -260,60 +492,83 @@ void RenderSnapshotBuilder::ReserveGeometry() {
         ++last;
       }
     }
-    float_count += SeriesGeometryFloatCapacity(SeriesGeometryInput{
-        config,
-        series.candles,
-        first,
-        last,
-        snapshot_->panes[resolved_pane_index].plot,
-        input_.visible_x_min,
-        input_.visible_x_max,
-        pane_y_min_[resolved_pane_index],
-        pane_y_max_[resolved_pane_index],
-        input_.config.logical_spacing ? &input_.candles : nullptr,
-        IsDerivedOhlcvSource(series.config.source),
-    });
-  }
-  content_vertices_->reserve(float_count);
-
-  size_t overlay_float_count = 0;
-  if (input_.crosshair_active && input_.config.crosshair_enabled) {
-    if (input_.config.crosshair_dashed) {
-      const float dash_step =
-          (kDashLength + kDashGap) * input_.config.display_scale;
-      overlay_float_count =
-          (SegmentCount(snapshot_->panes.front().plot.top,
-                        snapshot_->panes.back().plot.bottom, dash_step) +
-           SegmentCount(snapshot_->plot.left, snapshot_->plot.right,
-                        dash_step)) *
-          kFloatsPerQuad;
-    } else {
-      overlay_float_count = kSolidCrosshairLineCount * kFloatsPerQuad;
+    instance_batches += fill_batches(config.series_type);
+    if (strokes && IsLineLikeSeries(config.series_type)) {
+      instance_batches += config.series_type == SeriesType::kBaseline ? 2 : 1;
     }
+    if (UseCandleInstances(config, input_.capabilities) ||
+        (rectangles && config.series_type == SeriesType::kBar)) {
+      ++instance_batches;
+    }
+    float_count += SeriesGeometryFloatCapacity(
+        SeriesGeometryInput{
+            config,
+            series.candles,
+            first,
+            last,
+            snapshot_->panes[resolved_pane_index].plot,
+            input_.visible_x_min,
+            input_.visible_x_max,
+            pane_y_min_[resolved_pane_index],
+            pane_y_max_[resolved_pane_index],
+            input_.config.logical_spacing ? &input_.candles : nullptr,
+            IsDerivedOhlcvSource(series.config.source),
+        },
+        input_.capabilities);
   }
-  snapshot_->overlay_vertices.reserve(overlay_float_count);
+  geometry_ = std::make_shared<GeometryBuffer>();
+  geometry_->data.reserve(float_count);
+  // Each instance batch can split the surrounding triangles into two draws.
+  geometry_->batches.reserve(2 * instance_batches + 1);
 }
 
 void RenderSnapshotBuilder::AddGridGeometry() {
   const Color grid = WithAlpha(input_.config.grid, input_.config.grid_opacity);
+  RectWriter rectangles(*geometry_, {grid}, input_.capabilities.palette_rects);
   for (const AxisTick& tick : snapshot_->x_ticks) {
-    AppendQuad(*content_vertices_, tick.position - kOnePixelLineHalfWidth,
-               snapshot_->panes.front().plot.top,
-               tick.position + kOnePixelLineHalfWidth,
-               snapshot_->panes.back().plot.bottom, grid);
+    rectangles.Append(tick.position - kOnePixelLineHalfWidth,
+                      snapshot_->panes.front().plot.top,
+                      tick.position + kOnePixelLineHalfWidth,
+                      snapshot_->panes.back().plot.bottom);
   }
   for (const PaneSnapshot& pane : snapshot_->panes) {
     for (size_t index = 0; index < pane.y_tick_count; ++index) {
       const AxisTick& tick =
           snapshot_->pane_y_ticks[pane.y_tick_offset + index];
       if (tick.grid_visible) {
-        AppendQuad(*content_vertices_, pane.plot.left,
-                   tick.position - kOnePixelLineHalfWidth, pane.plot.right,
-                   tick.position + kOnePixelLineHalfWidth, grid);
+        rectangles.Append(
+            pane.plot.left, tick.position - kOnePixelLineHalfWidth,
+            pane.plot.right, tick.position + kOnePixelLineHalfWidth);
       }
     }
   }
+  rectangles.Finish();
 }
+
+namespace {
+// Oscillator guides keep the original hard edge. Their dash phase starts
+// at the left edge of the pane, independent of series dashes.
+void AppendGuide(GeometryBuffer& geometry, const Rect& plot, float y,
+                 float dash, float gap) {
+  const size_t count = SegmentCount(plot.left, plot.right, dash + gap);
+  float x = plot.left;
+  for (size_t i = 0; i < count; ++i) {
+    const float end = std::min(x + dash, plot.right);
+    if (end > x) {
+      geometry.data.insert(geometry.data.end(),
+                           {x, y, end, y, 0, 1, 0, kStrokeSegmentTag});
+    }
+    x += dash + gap;
+  }
+}
+
+void CommitGuide(GeometryBuffer& geometry, size_t first, const Rect& plot,
+                 const Color& color, float half_width) {
+  geometry.CommitInstances(
+      PrimitiveKind::kStroke, first, {color.r, color.g, color.b, color.a}, {},
+      {plot.left, plot.top, plot.right, plot.bottom}, {half_width, 0, 0, 0});
+}
+}  // namespace
 
 void RenderSnapshotBuilder::AddRsiBackgroundGeometry() {
   for (const SeriesData& series : input_.additional_series) {
@@ -329,12 +584,28 @@ void RenderSnapshotBuilder::AddRsiBackgroundGeometry() {
         ProjectPaneY(resolved_pane_index, series.config.Overbought());
     const float oversold_y =
         ProjectPaneY(resolved_pane_index, series.config.Oversold());
-    AppendClippedQuad(*content_vertices_, plot.left, overbought_y, plot.right,
-                      oversold_y, plot, series.config.rsi_band);
-    EmitDashedHorizontal(*content_vertices_, overbought_y, plot.left,
-                         plot.right, input_.config.display_scale,
+    RectWriter band(*geometry_, {series.config.rsi_band},
+                    input_.capabilities.palette_rects);
+    band.AppendClipped(plot.left, overbought_y, plot.right, oversold_y, plot,
+                       0);
+    band.Finish();
+    if (input_.capabilities.strokes) {
+      const size_t first = geometry_->data.size();
+      const float scale = input_.config.display_scale;
+      for (const float y : {overbought_y, oversold_y}) {
+        AppendGuide(*geometry_, plot, y, kDashLength * scale, kDashGap * scale);
+      }
+      Rect clip = plot;
+      clip.top -= kOnePixelLineHalfWidth;
+      clip.bottom += kOnePixelLineHalfWidth;
+      CommitGuide(*geometry_, first, clip, series.config.rsi_level_line,
+                  kOnePixelLineHalfWidth);
+      continue;
+    }
+    EmitDashedHorizontal(geometry_->data, overbought_y, plot.left, plot.right,
+                         input_.config.display_scale,
                          series.config.rsi_level_line);
-    EmitDashedHorizontal(*content_vertices_, oversold_y, plot.left, plot.right,
+    EmitDashedHorizontal(geometry_->data, oversold_y, plot.left, plot.right,
                          input_.config.display_scale,
                          series.config.rsi_level_line);
   }
@@ -369,7 +640,8 @@ SeriesGeometryInput RenderSnapshotBuilder::BuildSeriesGeometryInput() const {
 }
 
 void RenderSnapshotBuilder::AddSeriesGeometry() {
-  AppendSeriesGeometry(BuildSeriesGeometryInput(), *content_vertices_);
+  AppendSeriesGeometry(BuildSeriesGeometryInput(), *geometry_,
+                       input_.capabilities);
 }
 
 void RenderSnapshotBuilder::AddHistogramGeometry(size_t index,
@@ -378,7 +650,7 @@ void RenderSnapshotBuilder::AddHistogramGeometry(size_t index,
     size_t index;
     float x;
     double value;
-    Color color;
+    size_t color;
   };
   const auto& series = input_.additional_series[index];
   const SeriesWindow window = series.config.source == SeriesSource::kOhlcvMacd
@@ -387,29 +659,6 @@ void RenderSnapshotBuilder::AddHistogramGeometry(size_t index,
   const bool dense =
       window.last - window.first >
       HistogramCapacity(series.config, window, snapshot_->plot.Width());
-  const auto emit = [&](const Bar& bar) {
-    AddHistogramBar(pane_index, bar.x, bar.value, bar.color);
-  };
-  size_t order = 0;
-  PixelColumn<Bar> column;
-  VisitVisibleHistogram(index,
-                        [&](double domain, double value, const Color& color) {
-                          const float x = ProjectX(domain);
-                          if (!std::isfinite(x)) {
-                            return;
-                          }
-                          const Bar bar{order++, x, value, color};
-                          if (dense) {
-                            column.Add(bar, value, value, emit);
-                          } else {
-                            emit(bar);
-                          }
-                        });
-  column.Flush(emit);
-}
-
-void RenderSnapshotBuilder::AddHistogramBar(size_t pane_index, float x,
-                                            double value, const Color& color) {
   const Rect& plot = snapshot_->panes[pane_index].plot;
   const double domain_span = input_.visible_x_max - input_.visible_x_min;
   const double slot_domain =
@@ -421,20 +670,46 @@ void RenderSnapshotBuilder::AddHistogramBar(size_t pane_index, float x,
   const float width = std::clamp(slot_width * kBodyWidthToSlotRatio,
                                  kMinimumBodyWidth, kMaximumBodyWidth);
   const float half_width = width / 2.0f;
-  if (IsHorizontallyOutsidePlot(x, half_width, plot)) {
-    return;
-  }
   const float zero_y =
       std::clamp(ProjectPaneY(pane_index, 0.0), plot.top, plot.bottom);
-  const float value_y =
-      std::clamp(ProjectPaneY(pane_index, value), plot.top, plot.bottom);
-  float top = std::min(zero_y, value_y);
-  float bottom = std::max(zero_y, value_y);
-  if (bottom - top < kMinimumHistogramPixelHeight) {
-    top = std::max(plot.top, bottom - kMinimumHistogramPixelHeight);
+  const bool instances = input_.capabilities.palette_rects;
+  RectWriter rectangles(*geometry_, HistogramPalette(series.config), instances);
+  const auto emit = [&](const Bar& bar) {
+    const float left = std::max(bar.x - half_width, plot.left);
+    const float right = std::min(bar.x + half_width, plot.right);
+    if (!(right > left)) {
+      return;
+    }
+    const float value_y =
+        std::clamp(ProjectPaneY(pane_index, bar.value), plot.top, plot.bottom);
+    float top = std::min(zero_y, value_y);
+    const float bottom = std::max(zero_y, value_y);
+    if (bottom - top < kMinimumHistogramPixelHeight) {
+      top = std::max(plot.top, bottom - kMinimumHistogramPixelHeight);
+    }
+    rectangles.Append(left, top, right, bottom, bar.color);
+  };
+  size_t order = 0;
+  PixelColumn<Bar> column;
+  VisitVisibleHistogram(index, [&](double domain, double value, size_t color) {
+    const float x = ProjectX(domain);
+    if (!std::isfinite(x)) {
+      return;
+    }
+    const Bar bar{order++, x, value, color};
+    if (dense) {
+      column.Add(bar, value, value, emit);
+    } else {
+      emit(bar);
+    }
+  });
+  column.Flush(emit);
+  if (instances && series.config.source == SeriesSource::kOhlcvVolume) {
+    TrimVolumeOverdraw(geometry_->data, rectangles.FirstFloat(), plot,
+                       std::min(series.config.up.a, series.config.down.a),
+                       input_.drawable_width / input_.width);
   }
-  AppendClippedQuad(*content_vertices_, x - half_width, top, x + half_width,
-                    bottom, plot, color);
+  rectangles.Finish();
 }
 
 void RenderSnapshotBuilder::AddLineComponent(const SeriesData& series,
@@ -490,7 +765,7 @@ void RenderSnapshotBuilder::AddLineComponent(const SeriesData& series,
           input_.config.logical_spacing ? &input_.candles : nullptr,
           true,
       },
-      *content_vertices_);
+      *geometry_, input_.capabilities);
 }
 
 SeriesGeometryInput RenderSnapshotBuilder::BuildSarGeometryInput(
@@ -526,7 +801,7 @@ void RenderSnapshotBuilder::AddBollSeriesGeometry(size_t index, bool fill) {
           input_.visible_x_min, input_.visible_x_max, pane_y_min_[*pane],
           pane_y_max_[*pane],
           input_.config.logical_spacing ? &input_.candles : nullptr, true},
-      series.config, fill, *content_vertices_);
+      series.config, fill, *geometry_, input_.capabilities);
 }
 
 void RenderSnapshotBuilder::AddBollFills() {
@@ -552,15 +827,19 @@ void RenderSnapshotBuilder::AddAdditionalSeriesGeometry() {
     const size_t resolved_pane_index = *pane_index;
     const SeriesWindow& window = series_windows_[index];
     if (series.config.source == SeriesSource::kOhlcvKdj) {
-      VisitKdjLines(index, resolved_pane_index,
-                    [&](const SeriesGeometryInput& line) {
-                      AppendSeriesGeometry(line, *content_vertices_);
-                    });
+      VisitKdjLines(
+          index, resolved_pane_index, [&](const SeriesGeometryInput& line) {
+            AppendSeriesGeometry(line, *geometry_, input_.capabilities);
+          });
       continue;
     }
     if (series.config.source == SeriesSource::kOhlcvSar) {
-      AppendSarGeometry(BuildSarGeometryInput(index, resolved_pane_index),
-                        series, *content_vertices_);
+      const auto input = BuildSarGeometryInput(index, resolved_pane_index);
+      if (input_.capabilities.rings) {
+        AppendSarInstances(input, series, *geometry_);
+      } else {
+        AppendSarGeometry(input, series, geometry_->data);
+      }
       continue;
     }
     if (series.config.source == SeriesSource::kOhlcvBoll) {
@@ -573,10 +852,17 @@ void RenderSnapshotBuilder::AddAdditionalSeriesGeometry() {
       const float zero_y = std::clamp(ProjectPaneY(resolved_pane_index, 0.0),
                                       plot.top, plot.bottom);
       const float half_zero_line_width = input_.config.display_scale / 2.0f;
-      AppendClippedQuad(*content_vertices_, plot.left,
-                        zero_y - half_zero_line_width, plot.right,
-                        zero_y + half_zero_line_width, plot,
-                        series.config.macd_zero_line);
+      if (input_.capabilities.strokes) {
+        const size_t first = geometry_->data.size();
+        AppendGuide(*geometry_, plot, zero_y, plot.Width(), 0);
+        CommitGuide(*geometry_, first, plot, series.config.macd_zero_line,
+                    half_zero_line_width);
+      } else {
+        AppendClippedQuad(geometry_->data, plot.left,
+                          zero_y - half_zero_line_width, plot.right,
+                          zero_y + half_zero_line_width, plot,
+                          series.config.macd_zero_line);
+      }
       AddLineComponent(series, series.candles, window, false);
       AddLineComponent(series, series.signal_candles,
                        VisibleWindowFor(series.signal_candles), true);
@@ -630,23 +916,25 @@ void RenderSnapshotBuilder::AddAdditionalSeriesGeometry() {
             input_.config.logical_spacing ? &input_.candles : nullptr,
             IsDerivedOhlcvSource(series.config.source),
         },
-        *content_vertices_);
+        *geometry_, input_.capabilities);
   }
 }
 
-void RenderSnapshotBuilder::AddPaneSeparators() {
+void RenderSnapshotBuilder::AddPaneSeparators(RectWriter& rectangles) {
   if (snapshot_->panes.size() < kMinimumResizablePaneCount) {
     return;
   }
   const Color color = WithAlpha(
       input_.config.grid,
       std::min(1.0f, input_.config.grid_opacity + kPaneSeparatorOpacityBoost));
+  const size_t color_index = rectangles.SelectColor(color);
   const float half_separator_height = input_.config.display_scale / 2.0f;
   for (size_t index = 0; index + 1 < snapshot_->panes.size(); ++index) {
     const float y = snapshot_->panes[index].plot.bottom + half_separator_height;
-    AppendQuad(*content_vertices_, snapshot_->panes[index].plot.left,
-               y - half_separator_height, snapshot_->panes[index].plot.right,
-               y + half_separator_height, color);
+    rectangles.Append(snapshot_->panes[index].plot.left,
+                      y - half_separator_height,
+                      snapshot_->panes[index].plot.right,
+                      y + half_separator_height, color_index);
   }
 }
 
@@ -670,11 +958,13 @@ void RenderSnapshotBuilder::BuildPriceLines() {
   }
 }
 
-void RenderSnapshotBuilder::AddPriceLineGeometry() {
+void RenderSnapshotBuilder::AddPriceLineGeometry(RectWriter& rectangles) {
+  const float scale = input_.config.display_scale;
   for (const PriceLineSnapshot& price_line : snapshot_->price_lines) {
-    EmitDashedHorizontal(*content_vertices_, price_line.y, snapshot_->plot.left,
-                         snapshot_->plot.right, input_.config.display_scale,
-                         price_line.color);
+    AppendHorizontalDashes(rectangles, price_line.y, snapshot_->plot.left,
+                           snapshot_->plot.right, kDashLength * scale,
+                           kDashGap * scale,
+                           rectangles.SelectColor(price_line.color));
   }
 }
 
@@ -696,7 +986,7 @@ void RenderSnapshotBuilder::SetLineEndpoint() {
   }
 }
 
-void RenderSnapshotBuilder::AddCurrentPriceGeometry() {
+void RenderSnapshotBuilder::AddCurrentPriceGeometry(RectWriter& rectangles) {
   const Candle& current = input_.candles.back();
   if (!input_.config.show_current_price) {
     return;
@@ -736,17 +1026,10 @@ void RenderSnapshotBuilder::AddCurrentPriceGeometry() {
   if (price_in_range) {
     const float dash = kPriceLineDashLength * input_.config.display_scale;
     const float gap = kPriceLineDashGap * input_.config.display_scale;
-    float x = snapshot_->plot.left;
-    const size_t segment_count =
-        SegmentCount(snapshot_->plot.left, snapshot_->plot.right, dash + gap);
-    for (size_t segment = 0; segment < segment_count; ++segment) {
-      AppendQuad(*content_vertices_, x,
-                 snapshot_->current_price_y - kOnePixelLineHalfWidth,
-                 std::min(x + dash, snapshot_->plot.right),
-                 snapshot_->current_price_y + kOnePixelLineHalfWidth,
-                 snapshot_->current_price_color);
-      x += dash + gap;
-    }
+    AppendHorizontalDashes(
+        rectangles, snapshot_->current_price_y, snapshot_->plot.left,
+        snapshot_->plot.right, dash, gap,
+        rectangles.SelectColor(snapshot_->current_price_color));
   }
 }
 

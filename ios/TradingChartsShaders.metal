@@ -31,6 +31,30 @@ fragment float4 trading_charts_fragment(VertexOut in [[stage_in]]) {
   return in.color;
 }
 
+vertex VertexOut trading_charts_crosshair_vertex(
+    uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+    constant Uniforms &uniforms [[buffer(1)]],
+    constant float4 *lines [[buffer(2)]]) {
+  float4 pattern = lines[2];
+  bool vertical = instanceId < uint(pattern.x);
+  float4 axis = lines[vertical ? 0 : 1];
+  uint segment = vertical ? instanceId : instanceId - uint(pattern.x);
+  float start = axis.z + float(segment) * pattern.w;
+  float end = pattern.w == 0.0 ? axis.w : min(start + pattern.z, axis.w);
+  float4 bounds = vertical ? float4(axis.x, start, axis.y, end)
+                           : float4(start, axis.x, end, axis.y);
+  float2 point(vertexId < 2 ? bounds.z : bounds.x, (vertexId & 1) ? bounds.w : bounds.y);
+  float2 uv = point / max(uniforms.viewportSize, float2(1.0));
+  VertexOut out;
+  out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+  out.color = lines[3];
+  return out;
+}
+
+fragment float4 trading_charts_crosshair_fragment(VertexOut in [[stage_in]]) {
+  return in.color;
+}
+
 struct TextInstance {
   float4 rect;
   float4 color;

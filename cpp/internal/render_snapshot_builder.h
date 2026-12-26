@@ -37,6 +37,10 @@ struct SnapshotBuildInput {
   // content_revision matches, the builder reuses its content geometry
   // instead of tessellating everything again.
   std::shared_ptr<const RenderSnapshot> previous = nullptr;
+  RendererCapabilities capabilities = {};
+  // Actual single-sample raster width, separate from logical display_scale.
+  // Zero means unknown and disables pixel-dependent optimizations.
+  float drawable_width = 0;
 };
 
 // Builds a new immutable snapshot from stable inputs.

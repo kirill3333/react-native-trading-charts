@@ -11,9 +11,12 @@ native OHLC charts. React owns configuration and sends market data or commands;
 native code owns chart state, gestures, snapshot construction, and rendering.
 The library does not own networking.
 
-The central design rule is: keep chart semantics and geometry in the shared C++
-engine, and keep only platform rendering, lifecycle, gesture adapters, native
-formatting, and React Native integration in the iOS and Android layers.
+The shared C++ engine owns chart semantics, projection, primitive selection
+and draw order. Metal and GLES3 expand the same compact records into GPU
+geometry. The platforms also own text layout and formatting, lifecycle,
+gesture adapters and React Native integration. See
+[the engine protocol](chart-engine-state-protocol.md#geometry-and-draw-order)
+for record layouts, uniforms and fallback behavior.
 
 ## Architecture map
 
@@ -35,10 +38,11 @@ formatting, and React Native integration in the iOS and Android layers.
   shared by gesture hit-testing and the snapshot builder.
 - `cpp/internal/render_snapshot_builder.{h,cc}`: immutable snapshot
   construction and content reuse. The range and tick calculations live in
-  `render_snapshot_ranges.cc`, content tessellation in `render_snapshot_geometry.cc`,
+  `render_snapshot_ranges.cc`, draw ordering and batching in `render_snapshot_geometry.cc`,
   and crosshair selection and legends in `render_snapshot_overlay.cc`.
-- `cpp/internal/series_geometry.{h,cc}`: shared, allocation-free geometry
-  strategies for candlestick, bar, and future price-series render types.
+- `cpp/internal/series_geometry.{h,cc}`: candle, bar, stroke, fill and marker
+  generation. `triangle_geometry.h` includes the shared rectangle writer and
+  triangle helpers.
 - `ios/TradingChartsView.mm`: thin Objective-C++ Fabric adapter. It owns no
   engine or renderer state and forwards only primitive event/command payloads.
 - `ios/TradingChartsModule.mm`: thin Objective-C++ generated TurboModule
@@ -50,8 +54,9 @@ formatting, and React Native integration in the iOS and Android layers.
   private C++ module; owns command packing and scoped snapshot access.
 - `ios/Host/`: Swift composition root, one-shot frame scheduler, gestures,
   momentum, lifecycle, and event deduplication.
-- `ios/Rendering/ChartMetalRenderer.swift`: revision-based Metal renderer with
-  independent three-slot content/overlay pools and at most three in-flight commands.
+- `ios/Rendering/ChartMetalRenderer.swift`: Metal pipelines, draw batches,
+  buffer leases and submission. Shader sources live in the renderer's
+  `fallbackShader` and `ios/TradingChartsShaders.metal`.
 - `ios/Rendering/ChartTextRenderer.swift` and `ChartGlyphAtlas.swift` draw
   chart text and badge backgrounds in the chart's Metal render pass.
 - `ios/Overlay/` contains formatting, label layout, style caches, price line
@@ -62,9 +67,12 @@ formatting, and React Native integration in the iOS and Android layers.
   snapshot serialization.
 - `android/src/main/java/com/tradingcharts/TradingChartsView.kt`: native view,
   gestures, frame coalescing, and lifecycle.
-- `android/src/main/java/com/tradingcharts/ChartRenderer.kt`: GLES3 plot renderer.
-- `android/src/main/java/com/tradingcharts/ChartOverlayView.kt`: Canvas text,
-  badges, and tooltip overlay.
+- `android/src/main/java/com/tradingcharts/ChartRenderer.kt`: GL thread,
+  frame mailbox and VBO ownership. `ChartDrawPrograms.kt` decodes draw
+  commands and runs GLES3 shaders.
+- In the same package, `ChartTextRenderer.kt`, `ChartGlyphBatch.kt` and
+  `ChartGlyphAtlas.kt` draw labels, badges and tooltips with GLES3.
+  `ChartLabelLayout.kt` also serves the Canvas fallback in `ChartOverlayView.kt`.
 - `android/src/main/java/com/tradingcharts/TradingChartsRegistry.kt`: Android
   equivalent of the iOS registry.
 - `cpp/tests/chart_engine_test.cc`: entry point for platform-independent data, pane,
@@ -78,47 +86,41 @@ formatting, and React Native integration in the iOS and Android layers.
    A queued `setHistory` replaces older queued work. Pending queues are
    bounded; the oldest streaming commands (candle/trade batches) are dropped
    first so an unmounted view cannot grow memory without limit.
-3. The native view mutates its `ChartEngine`; the engine increments `revision_`
-   and marks its cached snapshot dirty.
+3. A render-relevant mutation increments `revision_` and marks the cached
+   snapshot dirty. Content changes also increment `content_revision_`.
 4. The native view requests one frame. Repeated requests before the next vsync
-   are coalesced. Data and gesture handlers request frames only when the
-   engine reports an actual state change.
-5. `ChartEngine::snapshot()` builds an immutable `RenderSnapshot` only when
-   dirty; otherwise it returns the cached `shared_ptr`. When only crosshair
-   state changed (`content_revision` unchanged), the builder copies the
-   previous snapshot, shares its content vertex buffer without copying, and
-   rebuilds only the crosshair overlay.
-6. The GPU renderer consumes `content_vertices` and `overlay_vertices` from
-   the same snapshot in two geometry draws. Metal on iOS and the Canvas
-   overlay on Android use the ticks and metadata for labels. `content_vertices` is re-uploaded only when `content_revision`
-   changes; `overlay_vertices` follows every revision.
+   are coalesced. Check gesture return values and data update status.
+   An accepted update can be a no-op, so keep the revision checks.
+5. `ChartEngine::Snapshot()` returns the cached immutable snapshot while
+   clean. For a crosshair-only change, `ReuseContent()` copies the
+   `RenderContent` base, shares the existing `content_geometry` and rebuilds
+   selection, legends and the overlay without copying the old overlay.
+6. Draw content batches in order, then the crosshair, then labels from the
+   same snapshot. Reuse uploaded content across crosshair-only revisions.
+   The animated endpoint has a separate platform animation so it can pulse
+   while chart rendering is idle.
 7. Visible-range events are emitted only when the first index, last index, or
    total candle count changes, and only while `has_visible_candles` is true.
    Preserve this guard to avoid unnecessary JS traffic.
 
 ## Shared C++ engine invariants
 
-- Candle timestamps are milliseconds and must be non-decreasing. Empty time
-  buckets are not synthesized. Older trades are ignored.
+- Candle history timestamps are strictly increasing milliseconds. Trade
+  batches may contain equal timestamps. Empty time buckets are not synthesized.
+  Older trades are ignored.
 - `ChartEngine` is mutex-protected. Do not expose mutable candle or snapshot
   storage outside the lock.
-- `RenderSnapshot` is immutable after publication. Preserve its lifetime until
-  both the GPU and overlay have finished consuming it.
+- `RenderSnapshot` is immutable after publication. Retain the native snapshot
+  while reading it. Keep each platform's frame resources alive until their
+  consumers finish.
 - `revision` identifies all render-relevant state. Public engine mutators must
   hold a `ChartEngine::MutationScope` and record `ContentChanged()` or
   `OverlayChanged()` before their first render-relevant write. Mutating locked
   helpers accept that scope explicitly. Only the scope destructor may call the
   low-level dirty-marking methods; do not publish revisions manually.
-- Geometry is interleaved as six floats per vertex: `x, y, r, g, b, a`, and is
-  rendered as triangles. iOS and Android must keep this contract identical.
-- A snapshot carries two vertex buffers. `content_vertices` (grid, series,
-  pane separators, current price) changes only with `content_revision` and is
-  shared between consecutive snapshots; `overlay_vertices` (crosshair) is
-  rebuilt with every revision. Renderers upload and draw the two buffers
-  separately. `content_vertices` is null when there is no drawable content.
-- Series types tessellate into that common triangle list. Keep style selection
-  in shared C++ and avoid platform-specific candle/bar geometry or GPU line
-  primitives.
+- `PrepareSnapshot()` copies bounded inputs under the engine lock, builds
+  outside it and publishes only when the engine is still dirty at the same
+  revision. Keep the engine alive until preparation returns.
 - Pane rects come from `internal::ComputePaneRects`, used identically by
   gesture hit-testing and the snapshot builder. Do not re-implement pane
   layout elsewhere.
@@ -135,10 +137,39 @@ formatting, and React Native integration in the iOS and Android layers.
 - Autoscale, scale margins, `minMove`, visible-index calculation, and tick
   generation are shared behavior. Fix cross-platform semantic differences in
   C++ whenever possible.
-- Adding config or snapshot fields requires coordinated changes to the TypeScript
-  types/config resolver, iOS JSON decoding, Android `ChartConfig`, JNI array
-  indices, and Android `ChartSnapshot`. JNI numeric arrays are positional ABI
-  contracts; never reorder them casually.
+- For public config changes, update TypeScript types and resolution, iOS JSON
+  decoding and Android `ChartConfig` together. For snapshot changes, check the
+  C++ adapter, Swift accessors, JNI packing and Android `ChartSnapshot`.
+  Preserve the positional ABI of JNI numeric arrays.
+
+### Geometry and draw order
+
+- `content_geometry` is a shared immutable `GeometryBuffer`, null without
+  drawable content. Its ordered `DrawBatch` list covers the contiguous
+  float payload exactly once. `first_float` is a float offset. `count`
+  counts vertices for triangles and instances for all other kinds.
+  Use `PrimitiveStride` in `cpp/chart_engine.h` to interpret each batch.
+  Reordering by pipeline can change alpha blending and price line stacking.
+- Prefer existing primitives when adding series. Grid, OHLC bars, histograms,
+  Volume, oscillator backgrounds, separators and price levels share
+  `PaletteRect` with up to four colors per batch. SAR uses `Ring`. Preserve
+  the distinction between opaque column sampling and translucent Volume
+  trimming, which depends on physical pixel coverage and alpha.
+- `Candle` and `SdfCandle` preserve the oriented body and wick order.
+  Keep minimum height, hollow wick splitting, corner segments and clipping
+  in C++. `Stroke` encodes a segment or two adjoining sectors. Preserve
+  gap handling, dash phase and join rays when changing the writer or shader.
+- Area, Baseline and Bollinger Bands share `FillSpan`. Preserve the diagonal,
+  gradient bounds and Baseline crossings. Boundary clipping can emit triangles
+  between instance batches. Keep those triangles in sequence.
+- `CrosshairInstances` is a separate 16-float block for both axes, dash
+  pattern and color. A visible crosshair uses one instanced draw. When the
+  pipeline is unavailable, `overlay_vertices` carries the triangle fallback.
+  Only triangle vertices use the six-float `x, y, r, g, b, a` layout.
+- `RendererCapabilities` gates each primitive. Keep CPU fallback paths for
+  unsupported pipelines. Coordinate layout changes across C++ tags and
+  strides, Swift interop, Metal, JNI packing, Kotlin decoding, GLES3 and
+  the protocol document. Test mixed batches, fallback parity and reuse.
 
 ## iOS rendering
 
@@ -149,16 +180,23 @@ formatting, and React Native integration in the iOS and Android layers.
 - Rendering is on demand. `requestFrame` coalesces requests; each display-link
   callback immediately pauses the link again. Momentum explicitly schedules the
   next frame. Do not convert this to an always-running display link.
-- Gesture and data handlers call `requestFrame` only when the engine reports a
-  state change (`Pan`/`Zoom`/`ScaleYAt` return values, `UpdateStatus::kApplied`).
+- Gate gesture and data requests on `Pan`/`Zoom`/`ScaleYAt` return values
+  or `UpdateStatus::kApplied`.
 - The display-link callback obtains one snapshot for geometry and text
   and calls `MTKView.draw` only when the snapshot
   revision differs from the last drawn one (forced after window re-attach and
   `applicationDidBecomeActive`).
+- `ChartHostView` passes available pipeline capabilities to the engine.
+  Supply drawable width in pixels for single-sample Volume trimming and
+  keep the viewport in points. Recheck layout on drawable resize.
+- Encode content, crosshair and text in one command buffer and render pass.
+  Read batches by value from the retained snapshot. Pass the instanced
+  crosshair via encoder bytes. Keep duplicate shader entry points in the
+  default library and embedded source in sync.
 - `ChartMetalRenderer` keeps independent three-slot pools of grow-only shared
-  content/overlay buffers and permits at most three in-flight commands. A slot
-  with the requested revision can be shared by multiple GPU readers; writing or
-  growing a slot requires zero readers. Completion handlers retain the snapshot
+  content and fallback overlay buffers and permits at most three in-flight
+  commands. Multiple GPU readers can share a slot with the requested revision.
+  Writing or growing a slot requires zero readers. Completion handlers retain the snapshot
   and pools, then release each command's readers on the main queue. Never infer
   buffer availability from drawable acquisition or command submission.
 - Preserve revision-based uploads: crosshair-only frames reuse the uploaded
@@ -200,15 +238,22 @@ The `com.tradingcharts` / `Rendering` signposts include `Display Link Frame`,
 `ChartEngine Snapshot`, `Metal Text Prepare`, `Metal Acquire Drawable`,
 `Metal Vertex Memcpy` and `Metal Encode Commit`. Text preparation reports
 instance counts for content, selection and price, plus cached glyph count.
-Keep payload semantics stable so traces remain comparable.
+The snapshot vertex count covers expanded triangles only. In physical-device
+example builds, `TRADING_CHARTS_EXAMPLE_DIAGNOSTICS` tracks GPU execution
+from `gpuStartTime` and `gpuEndTime`, presentation intervals, buffer writes,
+capacity and growth. Keep these measurements separate. See
+[example performance metrics](example/src/performance/README.md).
 
 ## Android rendering
 
-- `TradingChartsView` owns the JNI engine handle, a GLES3 `GLSurfaceView`, and a
-  transparent Canvas overlay.
+- `TradingChartsView` owns the JNI engine handle, GLES3 `GLSurfaceView`,
+  endpoint pulse view and transparent Canvas fallback.
 - `GLSurfaceView` must remain `RENDERMODE_WHEN_DIRTY`. `scheduleFrame` uses an
   `AtomicBoolean` plus `postOnAnimation` to coalesce UI-thread work, then updates
-  both renderers and calls `requestRender()`.
+  the frame, pulse and fallback visibility and calls `requestRender()`.
+- `scheduleDataFrame` can precompute expensive streaming updates using
+  `ChartSnapshotWorker`. Gestures schedule immediately. Keep one preparation
+  in flight per view and defer engine destruction until it returns.
 - The frame callback first reads the engine revision through a cheap JNI call
   (`nativeEngineRevision`) and skips the whole snapshot marshal when neither
   the revision nor a pending event flag changed. Data handlers schedule frames
@@ -217,28 +262,30 @@ Keep payload semantics stable so traces remain comparable.
   visibility loss, detach, and disposal. A React `LifecycleEventListener`
   forwards host pause/resume to the `GLSurfaceView`.
 - `ChartEngineNative.snapshot()` acquires a native `shared_ptr`, copies metadata,
-  ticks, and the small overlay array into JVM-owned objects, and releases the
-  holder in `finally`. Preserve the acquire/release pairing. When
-  `contentRevision` changes, JNI copies content geometry directly into one of
-  three bounded, grow-only direct-buffer slots. Crosshair-only frames reuse the
-  existing slot and skip the large copy.
+  ticks and visible crosshair data, and releases the holder in `finally`.
+  On a new `contentRevision`, JNI writes the float payload followed by
+  native-endian draw commands into one of three pooled direct buffers.
+  Each command has three 32-bit integers and four float4 groups (76 bytes).
+  Upload only the payload to the content VBO. Retain both sections together.
 - `ChartRenderer.submit()` transfers the newest frame from the UI thread to the
   GL thread through a synchronized single-frame mailbox. Replacing a pending
   frame must release its content-buffer lease; a metadata-only replacement with
   the same `contentRevision` inherits that lease.
-- GLES owns two grow-only VBO slots. Content uploads consume the pooled direct
-  buffer without a Java `FloatArray` or second staging copy; the small overlay
-  array still uses a grow-only direct staging buffer. The renderer retains the
-  latest content lease so it can restore the VBO after EGL recreation. Content
-  uploads follow `contentRevision`, overlay follows `revision`.
-  Cached upload revisions must be reset in `onSurfaceCreated`: GLSurfaceView
-  destroys the EGL context on pause, and stale revisions would draw from
-  buffers that no longer exist.
-- The Android overlay uses `Canvas.drawText`, persistent `Paint` objects, and
-  formatter reuse keyed by config. It re-applies without invalidation when the
-  snapshot revision is unchanged, caches measured axis/badge labels by value
-  bits (cleared on config change), and reuses scratch `RectF`/`Date` objects
-  instead of allocating in `onDraw`.
+- Retain the latest content lease for EGL recreation. On `onSurfaceCreated`,
+  recreate programs, buffers and text resources and reset upload revisions.
+  If instance programs fail, request `DisableInstancing()` on the engine.
+  The overlay VBO and staging buffer serve fallback triangles only.
+- `ChartTextRenderer` draws one instanced batch after the plot and crosshair.
+  Keep its VAO separate from plot state. Reuse the axis prefix by
+  `contentRevision` and upload only the changed suffix when possible.
+  Configuration changes, atlas resets and EGL recreation invalidate the
+  prefix. A growing VBO needs the full batch.
+- The R8 atlas crops transparent glyph margins while preserving placement.
+  On overflow, reset and rebuild the entire batch once so cached texture
+  coordinates stay valid. Unsupported color text, repeated overflow or
+  shader failure switch the view to Canvas. A visible endpoint pulse also
+  requires Canvas labels above it. Keep GL and UI layout caches separate
+  and draw labels through only one path per frame.
 - Android sizes are pixels. Do not mix dp and px: JSON dimensions are scaled in
   `ChartConfig.fromJson`, while engine and gesture coordinates use pixels.
 
@@ -246,6 +293,9 @@ Keep payload semantics stable so traces remain comparable.
 
 - Measure first and compare the same interaction, device, build configuration,
   data set, and duration. Prefer three Release runs on a physical device.
+  Hide the example performance panel during comparisons. Start with 48–150
+  visible candles, live updates, pan, pinch, crosshair and multiple indicators.
+  Report dense stress scenarios separately.
 - For iOS scrolling, record Time Profiler plus Animation Hitches, Allocations,
   and Metal System Trace when GPU/presentation behavior matters.
 - For Android, use Android Studio CPU/Memory Profiler and GPU rendering tools;
@@ -253,7 +303,8 @@ Keep payload semantics stable so traces remain comparable.
 - Report distributions (`p50`, `p95`, `p99`) and per-second CPU work, not only
   one heaviest stack or a single maximum.
 - Distinguish CPU time, GPU time, and waits. A native method's inclusive CPU
-  samples are not GPU duration.
+  samples, GL submissions and `glFinish` waits cannot establish GPU duration.
+  Separate geometry bytes, reserved buffer capacity and process memory.
 - Avoid allocations, formatter creation, text measurement, JNI array creation,
   and GPU buffer growth in steady-state frame loops.
 - Preserve on-demand rendering. Data updates and gestures should request frames;

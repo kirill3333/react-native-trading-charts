@@ -14,7 +14,7 @@ public final class ChartHostView: UIView {
 #endif
   @objc public weak var delegate: ChartHostViewDelegate?
 
-  private let engine = ChartEngineClient()
+  private let engine: ChartEngineClient
   private let metalView: MTKView
   private let renderer: ChartMetalRenderer
   private let pulseDot = ChartPulseDot()
@@ -30,7 +30,14 @@ public final class ChartHostView: UIView {
   public override init(frame: CGRect) {
     let metalView = MTKView(frame: frame, device: MTLCreateSystemDefaultDevice())
     self.metalView = metalView
-    self.renderer = ChartMetalRenderer(view: metalView)
+    let renderer = ChartMetalRenderer(view: metalView)
+    self.renderer = renderer
+    engine = ChartEngineClient(
+      rings: renderer.supportsRings, paletteRects: renderer.supportsPaletteRects,
+      candles: renderer.supportsCandles, strokes: renderer.supportsStrokes,
+      sdfCandles: renderer.supportsSdfCandles, fillSpans: renderer.supportsFillSpans,
+      crosshairInstances: renderer.supportsCrosshairInstances
+    )
     super.init(frame: frame)
 
     metalView.colorPixelFormat = .bgra8Unorm
@@ -44,6 +51,7 @@ public final class ChartHostView: UIView {
     scheduler.onFrame = { [weak self] displayLink in
       self?.renderFrame(displayLink)
     }
+    renderer.onDrawableResize = { [weak self] in self?.setNeedsLayout() }
     renderer.onNeedsFrame = { [weak self] in self?.requestFrame() }
     renderer.onDidCommit = { [weak self] frame in
       guard let self else { return }
@@ -96,7 +104,10 @@ public final class ChartHostView: UIView {
   public override func layoutSubviews() {
     super.layoutSubviews()
     metalView.frame = bounds
-    engine.setSize(width: Float(bounds.width), height: Float(bounds.height))
+    engine.setSize(
+      width: Float(bounds.width), height: Float(bounds.height),
+      drawableWidth: metalView.sampleCount == 1 ? Float(metalView.drawableSize.width) : 0
+    )
     requestFrame()
   }
 
@@ -365,7 +376,7 @@ public final class ChartHostView: UIView {
       signpostID: snapshotId,
       "revision=%{public}llu vertices=%{public}lu",
       frame.revision,
-      (frame.contentVertexCount + frame.overlayVertexCount) / 6
+      (frame.triangleFloatCount + frame.overlayVertexCount) / 6
     )
     renderer.submit(frame, background: configuration?.native.background ?? NativeColor())
     if forceNextDraw || frame.revision != lastDrawnRevision {

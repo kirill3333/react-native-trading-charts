@@ -31,7 +31,11 @@ struct YAxisHitResult {
 // while all chart semantics remain implemented by ChartEngine.
 class ChartEngineHandle {
  public:
-  ChartEngineHandle() : engine_(std::make_shared<ChartEngine>()) {}
+  ChartEngineHandle(bool rings, bool palette_rects, bool candles, bool strokes,
+                    bool sdf_candles, bool fill_spans, bool crosshairs)
+      : engine_(std::make_shared<ChartEngine>(
+            RendererCapabilities{rings, palette_rects, candles, strokes,
+                                 sdf_candles, fill_spans, crosshairs})) {}
 
   UpdateStatus ApplyConfiguration(const ChartConfig& config,
                                   const PaneVector& panes, bool resizable,
@@ -84,7 +88,9 @@ class ChartEngineHandle {
     const auto separator = engine_->SeparatorAt(y, hit_slop);
     return separator.has_value() ? static_cast<std::int64_t>(*separator) : -1;
   }
-  void SetSize(float width, float height) { engine_->SetSize(width, height); }
+  void SetSize(float width, float height, float drawable_width) {
+    engine_->SetSize(width, height, drawable_width);
+  }
 
   UpdateStatus SetHistory(const double* values, size_t value_count) {
     return engine_->SetHistory(values, value_count);
@@ -145,22 +151,33 @@ class RenderSnapshotHandle {
   explicit RenderSnapshotHandle(std::shared_ptr<const RenderSnapshot> snapshot)
       : snapshot_(std::move(snapshot)) {}
 
-  bool IsValid() const { return static_cast<bool>(snapshot_); }
   uint64_t Revision() const { return snapshot_ ? snapshot_->revision : 0; }
   uint64_t ContentRevision() const {
     return snapshot_ ? snapshot_->content_revision : 0;
   }
   const float* ContentVerticesData() const {
-    if (!snapshot_ || !snapshot_->content_vertices ||
-        snapshot_->content_vertices->empty()) {
+    if (ContentFloatCount() == 0) {
       return nullptr;
     }
-    return snapshot_->content_vertices->data();
+    return snapshot_->content_geometry->data.data();
   }
-  size_t ContentVerticesCount() const {
-    return snapshot_ && snapshot_->content_vertices
-        ? snapshot_->content_vertices->size()
-        : 0;
+  size_t ContentFloatCount() const {
+    return snapshot_ && snapshot_->content_geometry
+               ? snapshot_->content_geometry->data.size() : 0;
+  }
+  size_t TriangleFloatCount() const {
+    return snapshot_ && snapshot_->content_geometry
+               ? snapshot_->content_geometry->triangle_floats : 0;
+  }
+  size_t DrawBatchCount() const {
+    return snapshot_ && snapshot_->content_geometry
+               ? snapshot_->content_geometry->batches.size() : 0;
+  }
+  DrawBatch DrawBatchAt(size_t index) const {
+    return snapshot_->content_geometry->batches.at(index);
+  }
+  CrosshairInstances CrosshairBatch() const {
+    return snapshot_->crosshair_instances;
   }
   const float* OverlayVerticesData() const {
     return snapshot_ && !snapshot_->overlay_vertices.empty()
@@ -216,9 +233,6 @@ class RenderSnapshotHandle {
 
   size_t XTickCount() const { return snapshot_->x_ticks.size(); }
   AxisTick XTickAt(size_t index) const { return snapshot_->x_ticks.at(index); }
-  size_t YTickCount() const { return snapshot_->y_ticks.size(); }
-  AxisTick YTickAt(size_t index) const { return snapshot_->y_ticks.at(index); }
-  size_t PaneYTickCount() const { return snapshot_->pane_y_ticks.size(); }
   AxisTick PaneYTickAt(size_t index) const {
     return snapshot_->pane_y_ticks.at(index);
   }

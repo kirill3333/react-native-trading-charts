@@ -5,6 +5,8 @@ import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
 private const val CONTENT_FLOATS_PER_VERTEX = 6
+private const val CROSSHAIR_UNIFORM_FLOATS = 16
+private val EMPTY_OVERLAY = FloatArray(0)
 
 internal data class AxisTick(val value: Double, val position: Float)
 
@@ -123,6 +125,7 @@ internal data class ChartSnapshot(
     // Content geometry is transferred separately through a pooled direct buffer.
     // Overlay (crosshair) remains small and follows every revision.
     val overlayVertices: FloatArray,
+    val crosshairInstances: FloatArray?,
     val xTicks: List<AxisTick>,
     val panes: List<PaneSnapshot>,
     val indicatorLegends: List<IndicatorLegendSnapshot>,
@@ -248,6 +251,8 @@ internal object ChartEngineNative {
   ): DoubleArray
 
   @JvmStatic external fun nativeCreate(): Long
+
+  @JvmStatic external fun nativeDisableInstancing(handle: Long)
 
   @JvmStatic external fun nativeDestroy(handle: Long)
 
@@ -378,8 +383,6 @@ internal object ChartEngineNative {
 
   @JvmStatic external fun nativeScrollToRealTime(handle: Long, progress: Double): Boolean
 
-  @JvmStatic external fun nativeScaleY(handle: Long, delta: Float): Boolean
-
   @JvmStatic external fun nativeCandles(handle: Long): DoubleArray
 
   @JvmStatic external fun nativeFitContent(handle: Long)
@@ -400,15 +403,15 @@ internal object ChartEngineNative {
 
   @JvmStatic private external fun nativeSnapshotContentRevision(handle: Long): Long
 
-  @JvmStatic private external fun nativeSnapshotContentVertexCount(handle: Long): Int
+  @JvmStatic private external fun nativeSnapshotContentLayout(handle: Long): Long
 
   @JvmStatic
-  private external fun nativeCopySnapshotContentVertices(
+  private external fun nativeCopySnapshotContent(
       handle: Long,
       target: ByteBuffer,
   ): Int
 
-  @JvmStatic private external fun nativeSnapshotOverlayVertices(handle: Long): FloatArray
+  @JvmStatic private external fun nativeSnapshotOverlay(handle: Long): FloatArray
 
   @JvmStatic private external fun nativeSnapshotXTicks(handle: Long): DoubleArray
 
@@ -526,16 +529,16 @@ internal object ChartEngineNative {
       contentRevision: Long,
       contentBuffers: ContentVertexBufferPool,
   ): ContentVertexBufferLease? {
-    val contentVertexCount = nativeSnapshotContentVertexCount(snapshot)
-    check(contentVertexCount >= 0) { "Invalid native content vertex count" }
-    check(contentVertexCount % CONTENT_FLOATS_PER_VERTEX == 0) {
-      "Invalid native content vertex layout: $contentVertexCount floats"
-    }
-    val lease = contentBuffers.acquire(contentVertexCount, contentRevision) ?: return null
-    val copied = nativeCopySnapshotContentVertices(snapshot, lease.writableBuffer())
-    if (copied != contentVertexCount) {
+    // Low word is the payload in floats, high word is the number of draw commands.
+    val layout = nativeSnapshotContentLayout(snapshot)
+    check(layout >= 0) { "Invalid native content layout" }
+    val lease =
+        contentBuffers.acquire(layout.toInt(), contentRevision, (layout ushr 32).toInt())
+            ?: return null
+    val copied = nativeCopySnapshotContent(snapshot, lease.writableBuffer())
+    if (copied != lease.byteCount) {
       lease.release()
-      error("Unable to copy native content vertices: expected $contentVertexCount, copied $copied")
+      error("Invalid content byte count. Expected ${lease.byteCount}, copied $copied")
     }
     return lease
   }
@@ -564,7 +567,12 @@ internal object ChartEngineNative {
       }
     }
     val panes = snapshotPanes(snapshot, config, ::ticks)
-    val overlayVertices = nativeSnapshotOverlayVertices(snapshot)
+    val overlay =
+        if (meta[SnapshotMetaIndex.CROSSHAIR_VISIBLE] != 0.0) nativeSnapshotOverlay(snapshot)
+        else EMPTY_OVERLAY
+    // Four vec4 values cannot be mistaken for an array of six-float vertices.
+    val instances = overlay.takeIf { it.size == CROSSHAIR_UNIFORM_FLOATS }
+    val overlayVertices = if (instances == null) overlay else EMPTY_OVERLAY
     check(overlayVertices.size % CONTENT_FLOATS_PER_VERTEX == 0) {
       "Invalid native overlay vertex layout: ${overlayVertices.size} floats"
     }
@@ -589,6 +597,7 @@ internal object ChartEngineNative {
         visibleYMax = meta[SnapshotMetaIndex.VISIBLE_Y_MAX],
         yAxisScale = meta[SnapshotMetaIndex.Y_AXIS_SCALE],
         overlayVertices = overlayVertices,
+        crosshairInstances = instances,
         xTicks = ticks(nativeSnapshotXTicks(snapshot)),
         panes = panes,
         indicatorLegends = snapshotIndicatorLegends(snapshot),

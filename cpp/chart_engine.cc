@@ -46,7 +46,19 @@ size_t SnapshotArrayBytes(const std::vector<Candle>& candles,
 }
 }  // namespace
 
-ChartEngine::ChartEngine() = default;
+ChartEngine::ChartEngine(RendererCapabilities capabilities)
+    : capabilities_(capabilities) {}
+
+void ChartEngine::DisableInstancing() {
+  MutationScope mutation(*this);
+  if (capabilities_.rings || capabilities_.palette_rects ||
+      capabilities_.candles || capabilities_.strokes ||
+      capabilities_.sdf_candles || capabilities_.fill_spans ||
+      capabilities_.crosshair_instances) {
+    mutation.ContentChanged();
+    capabilities_ = {};
+  }
+}
 
 ChartEngine::MutationScope::MutationScope(ChartEngine& engine)
     : engine_(engine),         // NOLINT(whitespace/indent_namespace)
@@ -201,6 +213,8 @@ void ChartEngine::PopulateSnapshotInputLocked(
   input.revision = revision_;
   input.content_revision = content_revision_;
   input.previous = snapshot_;
+  input.capabilities = capabilities_;
+  input.drawable_width = drawable_width_;
 }
 
 bool ChartEngine::ShouldPrepareSnapshot() const {

@@ -1,6 +1,7 @@
 // Copyright 2026 Kirill Novikov
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -17,6 +18,7 @@
 #include "cpp/chart_engine.h"
 #include "cpp/internal/indicator_series.h"
 #include "cpp/internal/render_snapshot_builder.h"
+#include "cpp/internal/triangle_geometry.h"
 #include "cpp/tests/chart_engine_test_helpers.h"
 #include "cpp/tests/chart_engine_test_suites.h"
 
@@ -148,7 +150,7 @@ void TestCrosshairStatisticsAndLineStyles() {
   constexpr size_t kSolidCrosshairVertexFloatCount = size_t{2} * 6 * 6;
   assert(solid->overlay_vertices.size() == kSolidCrosshairVertexFloatCount);
   // Crosshair-only updates reuse the content geometry without copying it.
-  assert(solid->content_vertices == base->content_vertices);
+  assert(solid->content_geometry == base->content_geometry);
   assert(solid->content_revision == base->content_revision);
   assert(solid->revision > base->revision);
 
@@ -277,7 +279,7 @@ void TestIndicatorLegendVisibleWindow() {
     input.crosshair_touch_x = frame->plot.left;
     input.crosshair_touch_y = frame->plot.top;
     const auto selected = trading_charts::internal::BuildRenderSnapshot(input);
-    assert(selected->content_vertices == frame->content_vertices);
+    assert(selected->content_geometry == frame->content_geometry);
     assert(!selected->indicator_legends[1].values[0].has_value);
     ExpectColor(selected->indicator_legends[2].values[0].color,
                 volume.config.up);
@@ -415,7 +417,77 @@ void TestCrosshairSelectsEveryVisibleAdditionalSeries() {
   assert(selected_macd.has_signal);
   assert(selected_macd.has_histogram);
   assert(selected->content_revision == content->content_revision);
-  assert(selected->content_vertices == content->content_vertices);
+  assert(selected->content_geometry == content->content_geometry);
+}
+
+// Expand the same bounds as the four-vertex GPU strip for exact comparison
+// with the legacy triangle list, including the final clipped dash.
+std::vector<float> ExpandCrosshair(const CrosshairInstances& lines) {
+  std::vector<float> result;
+  const auto& pattern = lines.pattern;
+  const auto& color = lines.color;
+  for (size_t index = 0; index < static_cast<size_t>(pattern.x + pattern.y);
+       ++index) {
+    const bool vertical = index < static_cast<size_t>(pattern.x);
+    const auto& axis = vertical ? lines.vertical : lines.horizontal;
+    const float segment =
+        static_cast<float>(index) - (vertical ? 0 : pattern.x);
+    const float start = axis.z + segment * pattern.w;
+    const float end =
+        pattern.w == 0 ? axis.w : std::min(start + pattern.z, axis.w);
+    internal::AppendQuad(result, vertical ? axis.x : start,
+                         vertical ? start : axis.x, vertical ? axis.y : end,
+                         vertical ? end : axis.y,
+                         {color.x, color.y, color.z, color.w});
+  }
+  return result;
+}
+
+void TestCrosshairInstances() {
+  RendererCapabilities capabilities;
+  capabilities.crosshair_instances = true;
+  for (const bool dashed : {false, true}) {
+    for (const float scale : {1.0f, 2.625f, 3.5f}) {
+      ChartConfig config;
+      config.crosshair_dashed = dashed;
+      config.crosshair_opacity = 0.375f;
+      config.display_scale = scale;
+      PaneConfig lower;
+      lower.pane_id = "lower";
+      lower.price_scale_id = "lower";
+      ChartEngine legacy;
+      ChartEngine compact(capabilities);
+      for (auto* engine : {&legacy, &compact}) {
+        engine->SetConfig(config);
+        engine->SetSize(823, 701);
+        engine->SetPanes({PaneConfig{}, lower}, true);
+        const double data[] = {0, 10, 15, 8, 12, 5, 60000, 12, 14, 9, 10, 7};
+        assert(engine->SetHistory(data, 12) == UpdateStatus::kApplied);
+      }
+      const auto base = compact.Snapshot();
+      assert(base->panes.size() == 2);
+      for (const float touch : {0.0f, 101.25f, 550.25f, 1000.0f}) {
+        legacy.SetCrosshair(true, touch, touch);
+        compact.SetCrosshair(true, touch, touch);
+        const auto frame = compact.Snapshot();
+        assert(frame->content_geometry == base->content_geometry);
+        assert(frame->crosshair_visible);
+        assert(frame->overlay_vertices.capacity() == 0);
+        assert(ExpandCrosshair(frame->crosshair_instances) ==
+               legacy.Snapshot()->overlay_vertices);
+      }
+      const auto previous = compact.Snapshot();
+      assert(previous->active_pane_index == 1);
+      compact.DisableInstancing();
+      assert(compact.Snapshot()->overlay_vertices ==
+             legacy.Snapshot()->overlay_vertices);
+      assert(previous->overlay_vertices.empty());
+      assert(ExpandCrosshair(previous->crosshair_instances) ==
+             legacy.Snapshot()->overlay_vertices);
+      legacy.SetCrosshair(false, 0, 0);
+      assert(legacy.Snapshot()->overlay_vertices.capacity() == 0);
+    }
+  }
 }
 
 void TestCrosshairOnlySnapshotReusesContent() {
@@ -442,7 +514,7 @@ void TestCrosshairOnlySnapshotReusesContent() {
 
   engine.SetCrosshair(true, 400.0f, 220.0f);
   const auto first = engine.Snapshot();
-  assert(first->content_vertices == base->content_vertices);
+  assert(first->content_geometry == base->content_geometry);
   assert(first->content_revision == base->content_revision);
   assert(first->revision > base->revision);
   assert(!first->overlay_vertices.empty());
@@ -450,12 +522,12 @@ void TestCrosshairOnlySnapshotReusesContent() {
 
   engine.SetCrosshair(true, 300.0f, 200.0f);
   const auto second = engine.Snapshot();
-  assert(second->content_vertices == first->content_vertices);
+  assert(second->content_geometry == first->content_geometry);
   assert(second->revision > first->revision);
 
   engine.SetCrosshair(false, 0.0f, 0.0f);
   const auto cleared = engine.Snapshot();
-  assert(cleared->content_vertices == first->content_vertices);
+  assert(cleared->content_geometry == first->content_geometry);
   assert(cleared->overlay_vertices.empty());
   assert(!cleared->crosshair_visible);
 
@@ -463,7 +535,7 @@ void TestCrosshairOnlySnapshotReusesContent() {
   assert(engine.Pan(40.0f));
   const auto panned = engine.Snapshot();
   assert(panned->content_revision > first->content_revision);
-  assert(panned->content_vertices != first->content_vertices);
+  assert(panned->content_geometry != first->content_geometry);
 }
 
 }  // namespace
@@ -477,6 +549,7 @@ void RunEventsTests() {
   TestCrosshairRevisionKeepsStaticContentRevision();
   TestIndicatorLegendVisibleWindow();
   TestCrosshairSelectsEveryVisibleAdditionalSeries();
+  TestCrosshairInstances();
   TestCrosshairOnlySnapshotReusesContent();
 }
 

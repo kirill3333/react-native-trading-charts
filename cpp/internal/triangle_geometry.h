@@ -60,6 +60,80 @@ inline void AppendClippedQuad(std::vector<float>& out, float left, float top,
              std::min(right, clip.right), std::min(bottom, clip.bottom), color);
 }
 
+// The same ordered rectangles feed the GPU strip and CPU triangle fallback.
+// Each batch owns a palette, so opacity and color changes never reorder draws.
+using RectPalette = std::array<Color, 4>;
+constexpr size_t kRectStride = PrimitiveStride(PrimitiveKind::kPaletteRect);
+
+class RectWriter {
+ public:
+  RectWriter(std::vector<float>& data, RectPalette palette)
+      : data_(data), palette_(palette), first_(data.size()) {}
+
+  RectWriter(GeometryBuffer& geometry, RectPalette palette, bool instances)
+      : RectWriter(geometry.data, palette) {
+    if (instances) {
+      geometry_ = &geometry;
+    }
+  }
+
+  void Append(float left, float top, float right, float bottom,
+              size_t index = 0) {
+    if (!geometry_) {
+      AppendQuad(data_, left, top, right, bottom, palette_[index]);
+      return;
+    }
+    if (right > left && bottom > top) {
+      const std::array<float, kRectStride> rect = {left, top, right, bottom,
+                                                   static_cast<float>(index)};
+      data_.insert(data_.end(), rect.begin(), rect.end());
+    }
+  }
+
+  void AppendClipped(float left, float top, float right, float bottom,
+                     const Rect& clip, size_t index) {
+    Append(std::max(left, clip.left), std::max(top, clip.top),
+           std::min(right, clip.right), std::min(bottom, clip.bottom), index);
+  }
+
+  size_t FirstFloat() const { return first_; }
+
+  // For a stream without a fixed palette, select once per color run, not
+  // once per dash. Flush in place so translucent levels keep their order.
+  size_t SelectColor(Color color) {
+    for (size_t i = 0; i < color_count_; ++i) {
+      const auto& c = palette_[i];
+      if (c.r == color.r && c.g == color.g && c.b == color.b &&
+          c.a == color.a) {
+        return i;
+      }
+    }
+    if (color_count_ == palette_.size()) {
+      Finish();
+      first_ = data_.size();
+      color_count_ = 0;
+    }
+    palette_[color_count_] = color;
+    return color_count_++;
+  }
+
+  void Finish() const {
+    if (geometry_) {
+      const auto rgba = [](Color c) { return DrawParams{c.r, c.g, c.b, c.a}; };
+      geometry_->CommitInstances(PrimitiveKind::kPaletteRect, first_,
+                                 rgba(palette_[0]), rgba(palette_[1]),
+                                 rgba(palette_[2]), rgba(palette_[3]));
+    }
+  }
+
+ private:
+  std::vector<float>& data_;
+  RectPalette palette_;
+  size_t first_;
+  size_t color_count_ = 0;
+  GeometryBuffer* geometry_ = nullptr;
+};
+
 inline Color InterpolateColor(const Color& first, const Color& second,
                               float amount) {
   return Color{

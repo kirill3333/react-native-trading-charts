@@ -29,6 +29,21 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
   private let device: MTLDevice
   private let commandQueue: MTLCommandQueue?
   private var pipeline: MTLRenderPipelineState?
+  private var strokePipeline: MTLRenderPipelineState?
+  private var sdfCandlePipeline: MTLRenderPipelineState?
+  private var candlePipeline: MTLRenderPipelineState?
+  private var crosshairPipeline: MTLRenderPipelineState?
+  private var fillPipeline: MTLRenderPipelineState?
+  private var rectPipeline: MTLRenderPipelineState?
+  private var ringPipeline: MTLRenderPipelineState?
+  private var fallbackLibrary: MTLLibrary?
+  var supportsStrokes: Bool { strokePipeline != nil }
+  var supportsSdfCandles: Bool { sdfCandlePipeline != nil }
+  var supportsCandles: Bool { candlePipeline != nil }
+  var supportsCrosshairInstances: Bool { crosshairPipeline != nil }
+  var supportsFillSpans: Bool { fillPipeline != nil }
+  var supportsPaletteRects: Bool { rectPipeline != nil }
+  var supportsRings: Bool { ringPipeline != nil }
   private(set) var textRenderer: ChartTextRenderer?
   private let contentPool: ChartVertexBufferPool<MTLBuffer>
   private let overlayPool: ChartVertexBufferPool<MTLBuffer>
@@ -51,7 +66,15 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
       device.makeBuffer(length: $0, options: .storageModeShared)
     }
     super.init()
+    defer { fallbackLibrary = nil }
     pipeline = makePipeline(view: view, prefix: "trading_charts")
+    strokePipeline = makePipeline(view: view, prefix: "trading_charts_stroke")
+    sdfCandlePipeline = makePipeline(view: view, prefix: "trading_charts_sdf_candle")
+    candlePipeline = makePipeline(view: view, prefix: "trading_charts_candle")
+    crosshairPipeline = makePipeline(view: view, prefix: "trading_charts_crosshair")
+    fillPipeline = makePipeline(view: view, prefix: "trading_charts_fill")
+    rectPipeline = makePipeline(view: view, prefix: "trading_charts_rect")
+    ringPipeline = makePipeline(view: view, prefix: "trading_charts_ring")
     if let textPipeline = makePipeline(view: view, prefix: "trading_charts_text") {
       textRenderer = ChartTextRenderer(device: device, pipeline: textPipeline)
     }
@@ -68,7 +91,11 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
     flightState.resetDrawableRetry()
   }
 
-  func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+  var onDrawableResize: (() -> Void)?
+
+  func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+    onDrawableResize?()
+  }
 
   func draw(in view: MTKView) {
     precondition(Thread.isMainThread)
@@ -112,7 +139,7 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
       return
     }
 
-    let contentBytes = frame.contentVertexCount * MemoryLayout<Float>.stride
+    let contentBytes = frame.contentFloatCount * MemoryLayout<Float>.stride
     let overlayBytes = frame.overlayVertexCount * MemoryLayout<Float>.stride
     contentSlot = contentPool.acquire(
       revision: frame.contentRevision,
@@ -135,26 +162,24 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
           signpostID: uploadId
         )
       }
-      return frame.withContentVertices { vertices in
-        guard let source = vertices.baseAddress else { return false }
-        memcpy(contentBuffer.contents(), source, contentBytes)
-        return true
-      }
+      return self.uploadContent(frame, to: contentBuffer)
     }
-    guard contentSlot != nil else {
+    guard let contentSlot else {
       NSLog("[TradingCharts] Could not prepare Metal content buffer")
       return
     }
-    overlaySlot = overlayPool.acquire(revision: frame.revision, byteCount: overlayBytes) { overlayBuffer in
-      frame.withOverlayVertices { vertices in
-        guard let source = vertices.baseAddress else { return false }
-        memcpy(overlayBuffer.contents(), source, overlayBytes)
-        return true
+    if overlayBytes > 0 {
+      overlaySlot = overlayPool.acquire(revision: frame.revision, byteCount: overlayBytes) { overlayBuffer in
+        frame.withOverlayVertices { vertices in
+          guard let source = vertices.baseAddress else { return false }
+          memcpy(overlayBuffer.contents(), source, overlayBytes)
+          return true
+        }
       }
-    }
-    guard let contentSlot, let overlaySlot else {
-      NSLog("[TradingCharts] Could not prepare Metal overlay buffer")
-      return
+      guard overlaySlot != nil else {
+        NSLog("[TradingCharts] Could not prepare Metal overlay buffer")
+        return
+      }
     }
 
     let batch: ChartTextRenderer.Batch?
@@ -177,7 +202,7 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
         name: "Metal Encode Commit",
         signpostID: encodeId,
         "vertices=%{public}lu",
-        (contentBytes + overlayBytes) / MemoryLayout<Float>.stride / 6
+        (frame.triangleFloatCount + frame.overlayVertexCount) / 6
       )
       defer {
         os_signpost(
@@ -194,33 +219,44 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
         NSLog("[TradingCharts] Could not create Metal command buffer or encoder")
         return
       }
-      encoder.setRenderPipelineState(pipeline)
       var uniforms = MetalUniforms(viewportSize: SIMD2(frame.width, frame.height))
       encoder.setVertexBytes(&uniforms, length: MemoryLayout<MetalUniforms>.stride, index: 1)
       if contentBytes > 0, let contentBuffer = contentSlot.buffer {
-        encoder.setVertexBuffer(contentBuffer, offset: 0, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: frame.contentVertexCount / 6)
+        drawContent(frame, encoder: encoder, buffer: contentBuffer, pipeline: pipeline)
       }
-      if overlayBytes > 0, let overlayBuffer = overlaySlot.buffer {
-        encoder.setVertexBuffer(overlayBuffer, offset: 0, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: frame.overlayVertexCount / 6)
-      }
+      let crosshairBytes = drawCrosshair(frame, encoder: encoder, fallback: overlaySlot?.buffer, pipeline: pipeline)
       if let batch { textRenderer.draw(batch, encoder: encoder, size: view.drawableSize) }
       encoder.endEncoding()
 #if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS && !targetEnvironment(simulator)
-      if let handler = ChartPresentationDiagnostics.shared.presentationHandler(owner: diagnosticsOwner) {
-        drawable.addPresentedHandler { handler($0.presentedTime) }
+      let handler = ChartPresentationDiagnostics.shared.renderHandler(owner: diagnosticsOwner)
+      let stats = handler.map { _ in
+        ChartBufferStats(
+          content: contentPool.uploadedBytes, overlay: overlaySlot == nil ? crosshairBytes : overlayPool.uploadedBytes,
+          text: batch == nil ? 0 : textRenderer.uploadedBytes,
+          atlas: batch == nil ? 0 : textRenderer.textureBytes,
+          capacity: contentPool.capacityBytes + overlayPool.capacityBytes + textRenderer.capacityBytes,
+          growths: contentPool.growths + (overlaySlot == nil ? 0 : overlayPool.growths)
+            + (batch == nil ? 0 : textRenderer.growths)
+        )
+      }
+      if let handler {
+        drawable.addPresentedHandler { handler(.presented($0.presentedTime)) }
       }
 #endif
       command.present(drawable)
-      command.addCompletedHandler { [contentPool, overlayPool, flightState, frame] command in
+      command.addCompletedHandler { [contentPool, overlayPool, overlaySlot, flightState, frame] command in
+#if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS && !targetEnvironment(simulator)
+        if let handler, let stats, command.status == .completed {
+          handler(.completed(start: command.gpuStartTime, end: command.gpuEndTime, buffers: stats))
+        }
+#endif
         if command.status == .error {
           NSLog("[TradingCharts] Metal command failed: %@", String(describing: command.error))
         }
         DispatchQueue.main.async {
           withExtendedLifetime(frame) {
             contentPool.release(contentSlot)
-            overlayPool.release(overlaySlot)
+            if let overlaySlot { overlayPool.release(overlaySlot) }
             if let batch { textRenderer.release(batch) }
             flightState.finishFrame()
           }
@@ -232,13 +268,89 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
     onDidCommit?(frame)
   }
 
+  private func uploadContent(_ frame: ChartRenderFrame, to buffer: MTLBuffer) -> Bool {
+    frame.withContentVertices { data in
+      guard let source = data.baseAddress else { return false }
+      memcpy(buffer.contents(), source, data.count * MemoryLayout<Float>.stride)
+      return true
+    }
+  }
+
+  @discardableResult
+  private func drawCrosshair(
+    _ frame: ChartRenderFrame, encoder: MTLRenderCommandEncoder,
+    fallback: MTLBuffer?, pipeline: MTLRenderPipelineState
+  ) -> Int {
+    if let fallback {
+      encoder.setRenderPipelineState(pipeline)
+      encoder.setVertexBuffer(fallback, offset: 0, index: 0)
+      encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: frame.overlayVertexCount / 6)
+      return 0
+    }
+    guard frame.crosshairVisible, let crosshairPipeline else { return 0 }
+    var lines = frame.crosshairInstances
+    let count = Int(lines.pattern.x + lines.pattern.y)
+    let bytes = MemoryLayout.size(ofValue: lines)
+    encoder.setRenderPipelineState(crosshairPipeline)
+    encoder.setVertexBytes(&lines, length: bytes, index: 2)
+    encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
+    return bytes
+  }
+
+  private func drawContent(
+    _ frame: ChartRenderFrame, encoder: MTLRenderCommandEncoder, buffer: MTLBuffer,
+    pipeline: MTLRenderPipelineState
+  ) {
+    encoder.setVertexBuffer(buffer, offset: 0, index: 0)
+    for index in 0..<frame.drawBatchCount {
+      var batch = frame.drawBatch(at: index)
+      encoder.setVertexBufferOffset(batch.firstFloat * MemoryLayout<Float>.stride, index: 0)
+      let selected: MTLRenderPipelineState?
+      switch batch.kind {
+      case .ring: selected = ringPipeline
+      case .paletteRect: selected = rectPipeline
+      case .fillSpan: selected = fillPipeline
+      case .sdfCandle: selected = sdfCandlePipeline
+      case .candle: selected = candlePipeline
+      case .stroke: selected = strokePipeline
+      case .triangles:
+        encoder.setRenderPipelineState(pipeline)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: batch.count)
+        continue
+      }
+      guard let instances = selected else {
+        preconditionFailure("Unsupported instance batch")
+      }
+      encoder.setRenderPipelineState(instances)
+      if batch.kind != .ring && batch.kind != .candle {
+        var style = (batch.first, batch.second, batch.clip, batch.stroke)
+        let size = MemoryLayout.size(ofValue: style)
+        encoder.setVertexBytes(&style, length: size, index: 2)
+        if batch.kind == .stroke {
+          encoder.setFragmentBytes(&style, length: size, index: 0)
+        }
+      } else {
+        encoder.setVertexBytes(&batch.first, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
+        encoder.setVertexBytes(&batch.second, length: MemoryLayout<SIMD4<Float>>.stride, index: 3)
+      }
+      let candle = batch.kind == .candle || batch.kind == .sdfCandle
+      encoder.drawPrimitives(
+        type: candle ? .triangle : .triangleStrip, vertexStart: 0,
+        vertexCount: candle ? 12 : 4, instanceCount: batch.count
+      )
+    }
+  }
+
   private func makePipeline(view: MTKView, prefix: String) -> MTLRenderPipelineState? {
     var library = device.makeDefaultLibrary()
     var vertex = library?.makeFunction(name: prefix + "_vertex")
     var fragment = library?.makeFunction(name: prefix + "_fragment")
     if vertex == nil || fragment == nil {
       do {
-        library = try device.makeLibrary(source: Self.fallbackShader, options: nil)
+        if fallbackLibrary == nil {
+          fallbackLibrary = try device.makeLibrary(source: Self.fallbackShader, options: nil)
+        }
+        library = fallbackLibrary
         vertex = library?.makeFunction(name: prefix + "_vertex")
         fragment = library?.makeFunction(name: prefix + "_fragment")
       } catch {
@@ -262,8 +374,10 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
       return nil
     }
   }
+}
 
-  private static let fallbackShader = """
+private extension ChartMetalRenderer {
+  static let fallbackShader = """
     #include <metal_stdlib>
     using namespace metal;
     struct VertexOut { float4 position [[position]]; float4 color; };
@@ -284,6 +398,245 @@ final class ChartMetalRenderer: NSObject, MTKViewDelegate {
     }
     fragment float4 trading_charts_fragment(VertexOut in [[stage_in]]) {
       return in.color;
+    }
+
+    struct StrokeStyle { float4 first, second, clip, params; };
+    struct StrokeOut {
+      float4 position [[position]];
+      float2 point;
+      float edge;
+    };
+
+    vertex StrokeOut trading_charts_stroke_vertex(
+        uint v [[vertex_id]], uint instanceId [[instance_id]],
+        const device float *data [[buffer(0)]],
+        constant Uniforms &uniforms [[buffer(1)]],
+        constant StrokeStyle &style [[buffer(2)]]) {
+      uint i = instanceId * 8;
+      float2 a = float2(data[i], data[i+1]);
+      float2 b = float2(data[i+2], data[i+3]);
+      float2 normal = float2(data[i+4], data[i+5]);
+      float width = style.params.x;
+      float outer = width + style.params.y;
+      StrokeOut out;
+      if (data[i+7] != 8.0) { // kStrokeSegmentTag
+        // Strip order: first ray, shared ray, center, last ray.
+        float2 ray = v == 0 ? b : (v == 1 ? normal : float2(data[i+6], data[i+7]));
+        out.edge = v == 2 ? 0.0 : outer;
+        out.point = a + ray * out.edge;
+      } else {
+        bool cap = data[i+6] != 0.0;
+        float side = (v & 1) ? -1.0 : 1.0;
+        out.point = (v < 2 ? a : b) + normal * (side * (cap ? width : outer));
+        out.edge = cap ? (v < 2 ? width : outer) : side * outer;
+      }
+      float2 uv = out.point / max(uniforms.viewportSize, float2(1.0));
+      out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+      return out;
+    }
+
+    fragment float4 trading_charts_stroke_fragment(StrokeOut in [[stage_in]],
+        constant StrokeStyle &style [[buffer(0)]]) {
+      float4 clip = style.clip;
+      if (any(in.point < clip.xy) || any(in.point >= clip.zw)) discard_fragment();
+      float4 p = style.params;
+      float4 color = style.first;
+      if (p.z == 1.0) {
+        float t = saturate((in.point.y - clip.y) / (clip.w - clip.y));
+        color = mix(color, style.second, t);
+      } else if (p.z == 2.0 && in.point.y >= p.w) {
+        color = style.second;
+      }
+      float distance = abs(in.edge) - p.x;
+      if (p.y > 0.0) color.a *= saturate(1.0 - distance / p.y);
+      return color;
+    }
+
+    struct CandleOut {
+      float4 position [[position]];
+      float2 point;
+      float4 body [[flat]];
+      float4 shape [[flat]];
+      float4 color [[flat]];
+    };
+
+    vertex CandleOut trading_charts_sdf_candle_vertex(
+        uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+        const device float *data [[buffer(0)]],
+        constant Uniforms &uniforms [[buffer(1)]],
+        constant StrokeStyle &style [[buffer(2)]]) {
+      uint i = instanceId * 12;
+      float openY = data[i+5], closeY = data[i+7];
+      CandleOut out;
+      out.body = float4(data[i+4], min(openY,closeY), data[i+6], max(openY,closeY));
+      out.color = openY >= closeY ? style.first : style.second;
+      bool wick = vertexId < 6;
+      float4 bounds = wick ? float4(data[i], data[i+1], data[i+2], data[i+3]) : out.body;
+      if (!wick) bounds.w = min(bounds.w, style.clip.w);
+      out.shape = float4(data[i+8], data[i+9], data[i+10], wick ? data[i+11] : -1.0);
+      uint v = vertexId % 6;
+      out.point = float2((v == 1 || v == 2 || v == 4) ? bounds.z : bounds.x,
+                         (v == 2 || v >= 4) ? bounds.w : bounds.y);
+      float2 uv = out.point / max(uniforms.viewportSize, float2(1.0));
+      out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+      return out;
+    }
+
+    // Signed distances to the axis edges and the chords of one corner.
+    // Fold the quadrant at 45 degrees so at most two chord normals remain.
+    float candleDistance(float2 p, float2 extent, float radius, float segments) {
+      float2 d = abs(p) - extent;
+      float edge = max(d.x, d.y);
+      if (radius <= 0.0) return edge;
+      float2 q = float2(edge, min(d.x,d.y)) + radius;
+      if (segments == 1.0) return max(edge, (q.x + q.y - radius) * 0.70710678);
+      if (segments == 2.0) return max(edge, dot(q,float2(0.92387953,0.38268343)) - radius*0.92387953);
+      if (segments == 3.0) {
+        float chord = max(dot(q,float2(0.96592583,0.25881905)), (q.x+q.y)*0.70710678);
+        return max(edge, chord - radius*0.96592583);
+      }
+      float chord = max(dot(q,float2(0.98078528,0.19509032)), dot(q,float2(0.83146961,0.55557023)));
+      return max(edge, chord - radius*0.98078528);
+    }
+
+    fragment float4 trading_charts_sdf_candle_fragment(CandleOut in [[stage_in]]) {
+      if (in.shape.w >= 0.0) {
+        if (in.shape.w > 0.0 && in.point.y >= in.body.y && in.point.y < in.body.w) discard_fragment();
+        return in.color;
+      }
+      float2 extent = (in.body.zw - in.body.xy) * 0.5;
+      float2 p = in.point - (in.body.zw + in.body.xy) * 0.5;
+      float r = in.shape.x, n = in.shape.y, inset = in.shape.z;
+      if (candleDistance(p, extent, r, n) > 0.0) discard_fragment();
+      if (inset > 0.0 && candleDistance(p, extent-inset, r-inset, n) < 0.0) discard_fragment();
+      return in.color;
+    }
+
+    vertex VertexOut trading_charts_candle_vertex(
+        uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+        const device float *data [[buffer(0)]],
+        constant Uniforms &uniforms [[buffer(1)]],
+        constant float4 &up [[buffer(2)]],
+        constant float4 &down [[buffer(3)]]) {
+      // Match AppendQuad's TL, TR, BR, TL, BR, BL order for both rectangles.
+      uint i = instanceId * 8;
+      float openY = data[i + 5], closeY = data[i + 7];
+      float4 bounds = vertexId < 6
+          ? float4(data[i], data[i+1], data[i+2], data[i+3])
+          : float4(data[i+4], min(openY, closeY), data[i+6], max(openY, closeY));
+      uint v = vertexId % 6;
+      float2 point = float2((v == 1 || v == 2 || v == 4) ? bounds.z : bounds.x,
+                            (v == 2 || v >= 4) ? bounds.w : bounds.y);
+      float2 uv = point / max(uniforms.viewportSize, float2(1.0));
+      VertexOut out;
+      out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+      out.color = openY >= closeY ? up : down;
+      return out;
+    }
+
+    fragment float4 trading_charts_candle_fragment(VertexOut in [[stage_in]]) {
+      return in.color;
+    }
+
+    vertex VertexOut trading_charts_fill_vertex(
+        uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+        const device float *spans [[buffer(0)]],
+        constant Uniforms &uniforms [[buffer(1)]],
+        constant float4 *style [[buffer(2)]]) {
+      // Curve-right, edge-right, curve-left, edge-left keeps the CPU diagonal.
+      uint i = instanceId * 6 + (vertexId < 2 ? 3 : 0);
+      bool edge = (vertexId & 1) != 0;
+      float y = spans[i + (edge ? 2 : 1)];
+      float2 uv = float2(spans[i], y) / max(uniforms.viewportSize, float2(1.0));
+      VertexOut out;
+      out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+      float4 ramp = style[2];
+      if (ramp.z != 0) {
+        out.color = edge ? style[1] : style[0];
+      } else {
+        float t = ramp.y > ramp.x ? (y - ramp.x) / (ramp.y - ramp.x) : 0.0;
+        out.color = style[0] + (style[1] - style[0]) * t;
+      }
+      return out;
+    }
+    fragment float4 trading_charts_fill_fragment(VertexOut in [[stage_in]]) {
+      return in.color;
+    }
+
+    vertex VertexOut trading_charts_crosshair_vertex(
+        uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+        constant Uniforms &uniforms [[buffer(1)]],
+        constant float4 *lines [[buffer(2)]]) {
+      float4 pattern = lines[2];
+      bool vertical = instanceId < uint(pattern.x);
+      float4 axis = lines[vertical ? 0 : 1];
+      uint segment = vertical ? instanceId : instanceId - uint(pattern.x);
+      float start = axis.z + float(segment) * pattern.w;
+      float end = pattern.w == 0.0 ? axis.w : min(start + pattern.z, axis.w);
+      float4 bounds = vertical ? float4(axis.x, start, axis.y, end)
+                               : float4(start, axis.x, end, axis.y);
+      float2 point(vertexId < 2 ? bounds.z : bounds.x, (vertexId & 1) ? bounds.w : bounds.y);
+      float2 uv = point / max(uniforms.viewportSize, float2(1.0));
+      VertexOut out;
+      out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+      out.color = lines[3];
+      return out;
+    }
+
+    fragment float4 trading_charts_crosshair_fragment(VertexOut in [[stage_in]]) {
+      return in.color;
+    }
+
+    vertex VertexOut trading_charts_rect_vertex(
+        uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+        const device float *bars [[buffer(0)]],
+        constant Uniforms &uniforms [[buffer(1)]],
+        constant float4 *palette [[buffer(2)]]) {
+      uint i = instanceId * 5;
+      // TR, BR, TL, BL preserves the triangle list's TL-BR diagonal.
+      float2 point = float2(bars[i + (vertexId < 2 ? 2 : 0)],
+                            bars[i + ((vertexId & 1) ? 3 : 1)]);
+      float2 uv = point / max(uniforms.viewportSize, float2(1.0));
+      VertexOut out;
+      out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+      out.color = palette[uint(bars[i + 4])];
+      return out;
+    }
+    fragment float4 trading_charts_rect_fragment(VertexOut in [[stage_in]]) {
+      return in.color;
+    }
+
+    struct RingVertex {
+      float4 position [[position]];
+      float2 local;
+      float3 ring [[flat]];
+      float4 color [[flat]];
+    };
+
+    vertex RingVertex trading_charts_ring_vertex(
+        uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+        const device float *markers [[buffer(0)]],
+        constant Uniforms &uniforms [[buffer(1)]],
+        constant float4 &clip [[buffer(2)]],
+        constant float4 &ring [[buffer(3)]]) {
+      constexpr float2 corners[] = {{-1,-1}, {1,-1}, {-1,1}, {1,1}};
+      uint i = instanceId * 6;
+      float2 center = float2(markers[i], markers[i + 1]);
+      float2 point = clamp(center + corners[vertexId] * (ring.y + ring.z), clip.xy, clip.zw);
+      float2 uv = point / uniforms.viewportSize;
+      RingVertex out;
+      out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+      out.local = point - center;
+      out.ring = ring.xyz;
+      out.color = float4(markers[i + 2], markers[i + 3], markers[i + 4], markers[i + 5]);
+      return out;
+    }
+
+    fragment float4 trading_charts_ring_fragment(RingVertex in [[stage_in]]) {
+      float radius = length(in.local);
+      float distance = max(in.ring.x - radius, radius - in.ring.y);
+      float coverage = saturate(1.0 - distance / in.ring.z);
+      return float4(in.color.rgb, in.color.a * coverage);
     }
 
     struct TextInstance {

@@ -6,6 +6,34 @@ through Chart navigation. It is hidden by default on market charts and shown by
 default on synthetic charts. It subscribes at one-second intervals only while
 visible, focused, and active. Unsubscribing stops native work when the last subscriber leaves.
 
+## Metal timing and writes on iPhone
+
+Open the synthetic chart in a Release build on a physical iPhone. Its Performance
+panel subscribes automatically. On a market chart enable Performance in the chart
+controls. The extra rows use the optional `sample.metal` object. It is unavailable
+on Android, in Simulator, and while the chart is disconnected.
+
+- GPU ms shows nearest-rank p50, p95 and p99 of `gpuEndTime - gpuStartTime` in
+  milliseconds for successfully completed chart command buffers. This includes
+  geometry and text. It excludes CPU encoding, drawable acquisition and presentation
+  latency. `commands` counts completions and `timedCommands` counts valid durations
+  used in percentiles (most recent 4,096 per window). Missing or invalid timestamps
+  still count toward writes. No valid timings produces null percentiles.
+- Writes divides the sum of the four byte counters by the actual elapsed seconds.
+  Plot (`contentBytes`), Cross (`overlayBytes`), Text (`textBytes`, all three
+  instance streams) and Atlas (`atlasBytes`, full texture publications) show
+  totals for the window. Only writes for completed commands count. Reusing a slot
+  costs zero bytes. Cross counts the 64-byte instance payload sent through
+  setVertexBytes for each visible crosshair draw or the fallback vertex upload.
+  Other uniforms, padding and driver traffic are excluded.
+- Pool shows `capacityBytes`, the most recently observed combined allocated
+  capacity of all slots in the five Metal buffer pools, excluding atlas textures.
+  Grows counts slot allocations and expansions in the window. A connected idle
+  chart keeps its last capacity and reports zero writes and no GPU timings.
+- Completions and presentations arrive independently. Counts may differ near a
+  window boundary. Timing samples are aggregated on the native sampler queue.
+  The panel uses the existing throttled event delivery.
+
 ## Profiling iOS chart text
 
 The chart draws labels, badges, legends and tooltips in its Metal render pass.

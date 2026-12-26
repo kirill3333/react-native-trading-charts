@@ -16,6 +16,20 @@ export type ThreadCPU = {
   cpuPercent: number | null;
 };
 
+export type MetalSample = {
+  commands: number;
+  timedCommands: number;
+  gpuP50Ms: number | null;
+  gpuP95Ms: number | null;
+  gpuP99Ms: number | null;
+  contentBytes: number;
+  overlayBytes: number;
+  textBytes: number;
+  atlasBytes: number;
+  capacityBytes: number | null;
+  growths: number;
+};
+
 export type PerformanceSample = {
   subscriptionId: string;
   sequence: number;
@@ -26,6 +40,7 @@ export type PerformanceSample = {
   chartId: string;
   presentedFrames: number | null;
   metalFPS: number | null;
+  metal?: MetalSample | null;
   uiFPS: number | null;
   glFPS: number | null;
   renderedFrames: number | null;

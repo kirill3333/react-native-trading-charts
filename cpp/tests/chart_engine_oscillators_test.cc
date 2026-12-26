@@ -186,10 +186,10 @@ void TestRangeOscillatorFramesAndStreaming() {
   assert(frame->panes[2].visible_y_max >= 175);
   assert(frame->indicator_legends.size() == 2);
   ExpectNear(frame->indicator_legends[1].values[2].value, 175);
-  const auto content = frame->content_vertices;
+  const auto content = frame->content_geometry;
   engine.SetCrosshair(true, frame->plot.left + 1, frame->plot.top + 10);
   frame = engine.Snapshot();
-  assert(frame->content_vertices == content);
+  assert(frame->content_geometry == content);
   assert(!frame->crosshair_series_values[0].has_value);
   ExpectNear(frame->crosshair_series_values[1].j, 50);
   engine.SetCrosshair(true, frame->plot.right - 1, frame->plot.top + 10);
@@ -345,7 +345,7 @@ void TestDerivedRsiPaneAndIncrementalUpdates() {
       (selected_pane.plot.top + selected_pane.plot.bottom) * 0.5f);
   const auto selected = engine.Snapshot();
   assert(selected->content_revision == replaced->content_revision);
-  assert(selected->content_vertices == replaced->content_vertices);
+  assert(selected->content_geometry == replaced->content_geometry);
   assert(selected->indicator_legends[0].values[0].has_value);
   ExpectNear(selected->indicator_legends[0].values[0].value, 66.6666666667,
              1e-6);
@@ -561,7 +561,7 @@ void TestMacdWarmupIncrementalLegendAndAutoscale() {
   assert(selected->selected_candle.timestamp == 420.0);
   assert(selected->indicator_legends[0].values[0].has_value);
   assert(selected->content_revision == latest->content_revision);
-  assert(selected->content_vertices == latest->content_vertices);
+  assert(selected->content_geometry == latest->content_geometry);
   ExpectNear(selected->indicator_legends[0].values[0].value, -1.0 / 54.0);
   ExpectColor(selected->indicator_legends[0].values[0].color,
               macd.macd_negative_increasing);

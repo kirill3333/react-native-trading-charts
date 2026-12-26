@@ -13,8 +13,9 @@
 @implementation ExamplePresentationSource
 - (NSString *)observe:(NSString *)chartId
                 frame:(void (^)(double))frame
+           completion:(void (^)(double, NSInteger, NSInteger, NSInteger, NSInteger, NSInteger, NSInteger))completion
            connection:(void (^)(BOOL))connection {
-  return [TCChartPresentationDiagnostics.shared observe:chartId frame:frame connection:connection];
+  return [TCChartPresentationDiagnostics.shared observe:chartId frame:frame completion:completion connection:connection];
 }
 - (void)removeObserver:(NSString *)token {
   [TCChartPresentationDiagnostics.shared removeObserver:token];

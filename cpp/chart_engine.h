@@ -623,10 +623,88 @@ struct CrosshairSeriesValue {
   bool has_histogram = false;
 };
 
-// Immutable render state published to the platform GPU and text overlays.
-// All coordinates are expressed in native view coordinates.
-struct RenderSnapshot {
-  uint64_t revision = 0;
+// Capabilities describe GPU primitives, independent of chart series.
+struct RendererCapabilities {
+  bool rings = false;
+  bool palette_rects = false;
+  bool candles = false;
+  bool strokes = false;
+  bool sdf_candles = false;
+  bool fill_spans = false;
+  bool crosshair_instances = false;
+};
+
+// Numeric tags are shared with the GLES command decoder.
+enum class PrimitiveKind : std::uint8_t {
+  kTriangles = 0,    // x, y, straight RGBA per vertex
+  kRing = 1,         // center x, y, straight RGBA per instance
+  kPaletteRect = 2,  // left, top, right, bottom, palette index
+  kCandle = 3,       // wick bounds, then body left, open Y, right, close Y
+  kStroke = 4,       // segment or two sectors sharing a center and a ray
+  kSdfCandle = 5,  // wick, oriented body, radius, corner segments, inset, split
+  kFillSpan = 6,   // left and right columns, each (x, curve Y, edge Y)
+};
+
+constexpr size_t PrimitiveStride(PrimitiveKind kind) {
+  switch (kind) {
+    case PrimitiveKind::kSdfCandle:
+      return 12;
+    case PrimitiveKind::kStroke:
+    case PrimitiveKind::kCandle:
+      return 8;
+    case PrimitiveKind::kPaletteRect:
+      return 5;
+    case PrimitiveKind::kFillSpan:
+    case PrimitiveKind::kRing:
+    case PrimitiveKind::kTriangles:
+      return 6;
+  }
+  return 0;
+}
+
+struct DrawParams {
+  float x = 0;
+  float y = 0;
+  float z = 0;
+  float w = 0;
+};
+
+struct DrawBatch {
+  PrimitiveKind kind;
+  size_t first_float;
+  size_t count;  // vertices for triangles, instances otherwise
+  // Ring: clip bounds and (inner radius, outer radius, fringe, unused).
+  // Candle: two straight RGBA colors. Palette rectangles use all four
+  // slots (first, second, clip, stroke) as straight RGBA in index order.
+  DrawParams first{};
+  DrawParams second{};
+  // Fills use first/second for colors and clip for gradient start Y, end Y,
+  // and a flag selecting edge colors instead of a vertical gradient.
+  // Strokes use first/second for the color pair. The two extra uniforms
+  // specify the plot and (half width, fringe, color mode, baseline Y).
+  DrawParams clip{};
+  DrawParams stroke{};
+};
+
+// One contiguous GPU upload and an ordered command stream. A triangle
+// writer can append directly to data. Only instance boundaries split draws.
+struct GeometryBuffer {
+  std::vector<float> data;
+  std::vector<DrawBatch> batches;
+  size_t triangle_floats = 0;
+
+  void CommitInstances(PrimitiveKind kind, size_t first_float, DrawParams first,
+                       DrawParams second, DrawParams clip = {},
+                       DrawParams stroke = {});
+  void Finish();
+
+ private:
+  void CommitTriangles(size_t end);
+  size_t committed_ = 0;
+};
+
+// Only these fields survive a crosshair-only revision.
+struct RenderContent {
   uint64_t content_revision = 0;
   double visible_x_min = 0.0;
   double visible_x_max = 1.0;
@@ -638,26 +716,17 @@ struct RenderSnapshot {
   double visible_y_max = 1.0;
   double y_axis_scale = 1.0;
   double current_price = 0.0;
-  double crosshair_price = 0.0;
-  double selected_change = 0.0;
-  double selected_change_percent = 0.0;
-  double selected_amplitude_percent = 0.0;
   // Content geometry (grid, series, pane separators, current price) changes
   // only with content_revision and is shared between consecutive snapshots
   // without copying. Null when there is no drawable content.
-  std::shared_ptr<const std::vector<float>> content_vertices;
-  // Overlay geometry (crosshair) is rebuilt with every revision.
-  std::vector<float> overlay_vertices;
+  std::shared_ptr<const GeometryBuffer> content_geometry;
   std::vector<AxisTick> x_ticks;
-  std::vector<AxisTick> y_ticks;
+  // All panes, including the main price scale, share this tick array.
   std::vector<AxisTick> pane_y_ticks;
   std::vector<PaneSnapshot> panes;
-  std::vector<IndicatorLegend> indicator_legends;
-  std::vector<CrosshairSeriesValue> crosshair_series_values;
   std::vector<PriceLineSnapshot> price_lines;
   PriceExtremum visible_maximum;
   PriceExtremum visible_minimum;
-  Candle selected_candle;
   ChartConfig config;
   float width = 0.0f;
   float height = 0.0f;
@@ -666,13 +735,38 @@ struct RenderSnapshot {
   float line_endpoint_x = 0.0f;
   float line_endpoint_y = 0.0f;
   float current_price_y = 0.0f;
-  float crosshair_x = 0.0f;
-  float crosshair_y = 0.0f;
   Rect plot;
   Color current_price_color;
   Color current_price_label_color;
   bool has_visible_candles = false;
   bool current_price_visible = false;
+};
+
+// Four float4 vectors shared by Metal and GLES. The first two store
+// (minor min, minor max, major start, major end) for each axis.
+struct CrosshairInstances {
+  DrawParams vertical;
+  DrawParams horizontal;
+  DrawParams pattern;  // vertical count, horizontal count, dash length, step
+  DrawParams color;    // straight RGBA
+};
+static_assert(sizeof(CrosshairInstances) == 16 * sizeof(float));
+
+// Immutable render state published to the platform GPU and text overlays.
+// All coordinates are expressed in native view coordinates.
+struct RenderSnapshot : RenderContent {
+  CrosshairInstances crosshair_instances;
+  uint64_t revision = 0;
+  double crosshair_price = 0.0;
+  double selected_change = 0.0;
+  double selected_change_percent = 0.0;
+  double selected_amplitude_percent = 0.0;
+  std::vector<float> overlay_vertices;
+  std::vector<IndicatorLegend> indicator_legends;
+  std::vector<CrosshairSeriesValue> crosshair_series_values;
+  Candle selected_candle;
+  float crosshair_x = 0.0f;
+  float crosshair_y = 0.0f;
   bool crosshair_visible = false;
   bool selected_percentages_valid = false;
   size_t active_pane_index = 0;
@@ -691,7 +785,7 @@ enum class UpdateStatus : std::uint8_t {
 // published RenderSnapshot instances remain immutable for their full lifetime.
 class ChartEngine {
  public:
-  ChartEngine();
+  explicit ChartEngine(RendererCapabilities capabilities = {});
 
   void SetConfig(const ChartConfig& config);
   void SetTradingCalendar(const TradingCalendarConfig& calendar);
@@ -721,7 +815,8 @@ class ChartEngine {
   PriceLine PriceLineAt(size_t index) const;
   bool ResizePaneSeparator(size_t separator_index, float delta_pixels);
   std::optional<size_t> SeparatorAt(float y, float hit_slop) const;
-  void SetSize(float width, float height);
+  void DisableInstancing();
+  void SetSize(float width, float height, float drawable_width = 0);
 
   // Replaces history from packed [time, open, high, low, close, volume]
   // records. `values` may be null only when `value_count` is zero. Timestamps
@@ -826,7 +921,9 @@ class ChartEngine {
   std::vector<PaneConfig> panes_{PaneConfig{}};
   std::vector<SeriesData> additional_series_;
   std::vector<PriceLine> price_lines_;
+  RendererCapabilities capabilities_;
   bool panes_resizable_ = false;
+  float drawable_width_ = 0.0f;
   float width_ = 0.0f;
   float height_ = 0.0f;
   double visible_x_min_ = 0.0;

@@ -65,7 +65,7 @@ void ExpectOverlayMutation(ChartEngine& engine, Operation operation) {
   assert(after.revision == before.revision + 1);
   assert(after.content_revision == before.content_revision);
   assert(after.snapshot != before.snapshot);
-  assert(after.snapshot->content_vertices == before.snapshot->content_vertices);
+  assert(after.snapshot->content_geometry == before.snapshot->content_geometry);
 }
 
 template <typename Operation>
@@ -96,7 +96,7 @@ inline ChartConfig FixedResolution(std::int64_t duration_ms) {
 inline const std::vector<float>& ContentOf(
     const trading_charts::RenderSnapshot& snapshot) {
   static const std::vector<float> k_empty;
-  return snapshot.content_vertices ? *snapshot.content_vertices : k_empty;
+  return snapshot.content_geometry ? snapshot.content_geometry->data : k_empty;
 }
 
 }  // namespace trading_charts::test

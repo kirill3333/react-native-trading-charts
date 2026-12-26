@@ -1,5 +1,6 @@
 package com.tradingcharts
 
+import android.content.res.Resources
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.util.Log
@@ -10,7 +11,11 @@ import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
-internal class ChartRenderer : GLSurfaceView.Renderer {
+internal class ChartRenderer(
+    private val resources: Resources? = null,
+    private val canvasFallback: () -> Unit = {},
+    private val onUnsupportedInstances: () -> Unit = {},
+) : GLSurfaceView.Renderer {
   val diagnostics =
       if (BuildConfig.TRADING_CHARTS_EXAMPLE_DIAGNOSTICS) {
         ChartRenderingDiagnostics.createOwner()
@@ -21,8 +26,8 @@ internal class ChartRenderer : GLSurfaceView.Renderer {
   private var pendingFrame: ChartFrame? = null
   private var renderedSnapshot: ChartSnapshot? = null
   private var currentContent: ContentVertexBufferLease? = null
-  private var program = 0
-  private var uniformViewport = 0
+  private val programs = ChartDrawPrograms()
+  private var text: ChartTextRenderer? = null
   private val contentSlot = VertexSlot()
   private val overlaySlot = VertexSlot()
   private var uploadedContentRevision = -1L
@@ -31,7 +36,7 @@ internal class ChartRenderer : GLSurfaceView.Renderer {
   /** One grow-only VBO; only Java-array uploads use the grow-only staging buffer. */
   private class VertexSlot {
     var buffer = 0
-    var vertexCount = 0
+    var hasData = false
     private var gpuCapacityFloats = 0
     private var staging: FloatBuffer? = null
 
@@ -71,14 +76,14 @@ internal class ChartRenderer : GLSurfaceView.Renderer {
             data,
         )
       }
-      vertexCount = floatCount / FLOATS_PER_VERTEX
+      hasData = floatCount > 0
     }
 
     /** GL objects are gone after surface recreation; force the next upload. */
     fun reset() {
       buffer = 0
       gpuCapacityFloats = 0
-      vertexCount = 0
+      hasData = false
     }
   }
 
@@ -131,50 +136,11 @@ internal class ChartRenderer : GLSurfaceView.Renderer {
     diagnosticsReady = false
     diagnostics?.let { ChartRenderingDiagnostics.surface(it, android.os.Process.myTid(), false) }
 
-    val vertexShader =
-        compile(
-            GLES30.GL_VERTEX_SHADER,
-            """
-            #version 300 es
-            uniform vec2 uViewport;
-            layout(location = 0) in vec2 aPosition;
-            layout(location = 1) in vec4 aColor;
-            out vec4 vColor;
-            void main() {
-              vec2 safeSize = max(uViewport, vec2(1.0));
-              vec2 p = aPosition / safeSize;
-              gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
-              vColor = aColor;
-            }
-            """
-                .trimIndent(),
-        )
-    val fragmentShader =
-        compile(
-            GLES30.GL_FRAGMENT_SHADER,
-            """
-            #version 300 es
-            precision mediump float;
-            in vec4 vColor;
-            out vec4 fragmentColor;
-            void main() { fragmentColor = vColor; }
-            """
-                .trimIndent(),
-        )
-    if (vertexShader == 0 || fragmentShader == 0) return
-    program = GLES30.glCreateProgram()
-    GLES30.glAttachShader(program, vertexShader)
-    GLES30.glAttachShader(program, fragmentShader)
-    GLES30.glLinkProgram(program)
-    val linkStatus = IntArray(1)
-    GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, linkStatus, 0)
-    if (linkStatus[0] == 0) {
-      Log.e(TAG, "GLES program link failed: ${GLES30.glGetProgramInfoLog(program)}")
-      GLES30.glDeleteProgram(program)
-      program = 0
-      return
-    }
-    uniformViewport = GLES30.glGetUniformLocation(program, "uViewport")
+    programs.create()
+    if (!programs.ready) return
+    if (!programs.supportsInstances) onUnsupportedInstances()
+    if (text == null) text = resources?.let { ChartTextRenderer(it, canvasFallback) }
+    text?.create()
     val buffers = IntArray(2)
     GLES30.glGenBuffers(2, buffers, 0)
     // Surface (and its EGL context) may have been recreated: previous uploads
@@ -212,7 +178,7 @@ internal class ChartRenderer : GLSurfaceView.Renderer {
         android.graphics.Color.alpha(bg) / 255f,
     )
     GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-    if (frame == null || program == 0) {
+    if (frame == null || !programs.ready) {
       pending?.contentVertices?.release()
       return
     }
@@ -220,6 +186,7 @@ internal class ChartRenderer : GLSurfaceView.Renderer {
     if (!updateContent(frame, pending?.contentVertices)) return
     updateOverlay(frame)
     drawFrame(frame)
+    text?.draw(frame)
     diagnostics?.let { ChartRenderingDiagnostics.finishFrame(it, observation) }
   }
 
@@ -244,7 +211,7 @@ internal class ChartRenderer : GLSurfaceView.Renderer {
       if (content.floatCount > 0) {
         contentSlot.upload(content)
       } else {
-        contentSlot.vertexCount = 0
+        contentSlot.hasData = false
       }
       if (content === incoming) {
         val previousContent = currentContent
@@ -264,47 +231,29 @@ internal class ChartRenderer : GLSurfaceView.Renderer {
     if (frame.overlayVertices.isNotEmpty()) {
       overlaySlot.upload(frame.overlayVertices)
     } else {
-      overlaySlot.vertexCount = 0
+      overlaySlot.hasData = false
     }
     uploadedRevision = frame.revision
   }
 
   private fun drawFrame(frame: ChartSnapshot) {
-    if (contentSlot.vertexCount == 0 && overlaySlot.vertexCount == 0) return
-    GLES30.glUseProgram(program)
-    GLES30.glUniform2f(uniformViewport, frame.width, frame.height)
-    drawSlot(contentSlot)
-    drawSlot(overlaySlot)
-    GLES30.glDisableVertexAttribArray(0)
-    GLES30.glDisableVertexAttribArray(1)
-  }
-
-  private fun drawSlot(slot: VertexSlot) {
-    if (slot.vertexCount == 0 || slot.buffer == 0) return
-    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, slot.buffer)
+    if (!contentSlot.hasData && !overlaySlot.hasData && frame.crosshairInstances == null) return
     GLES30.glEnableVertexAttribArray(0)
     GLES30.glEnableVertexAttribArray(1)
-    GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 24, 0)
-    GLES30.glVertexAttribPointer(1, 4, GLES30.GL_FLOAT, false, 24, 8)
-    GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, slot.vertexCount)
-  }
-
-  private fun compile(type: Int, source: String): Int {
-    val shader = GLES30.glCreateShader(type)
-    GLES30.glShaderSource(shader, source)
-    GLES30.glCompileShader(shader)
-    val status = IntArray(1)
-    GLES30.glGetShaderiv(shader, GLES30.GL_COMPILE_STATUS, status, 0)
-    if (status[0] == 0) {
-      Log.e(TAG, "GLES shader compile failed: ${GLES30.glGetShaderInfoLog(shader)}")
-      GLES30.glDeleteShader(shader)
-      return 0
+    if (contentSlot.hasData) {
+      GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, contentSlot.buffer)
+      programs.drawContent(frame, checkNotNull(currentContent))
     }
-    return shader
+    if (overlaySlot.hasData) {
+      GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, overlaySlot.buffer)
+      programs.triangles(frame, 0, frame.overlayVertices.size / 6)
+    }
+    GLES30.glDisableVertexAttribArray(0)
+    GLES30.glDisableVertexAttribArray(1)
+    frame.crosshairInstances?.let { programs.drawCrosshair(frame, it) }
   }
 
   companion object {
     private const val TAG = "TradingCharts"
-    private const val FLOATS_PER_VERTEX = 6
   }
 }

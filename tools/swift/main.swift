@@ -335,7 +335,7 @@ suite.addTest(LegendRegistryTests.defaultTestSuite)
 suite.addTest(PriceLineOrderTests.defaultTestSuite)
 suite.addTest(ChartGlyphAtlasTests.defaultTestSuite)
 suite.run()
-guard let result = suite.testRun, result.executionCount == 27 else {
-  fatalError("Expected all 27 regression tests to run")
+guard let result = suite.testRun, result.executionCount == 29 else {
+  fatalError("Expected all 29 regression tests to run")
 }
 exit(result.hasSucceeded ? 0 : 1)

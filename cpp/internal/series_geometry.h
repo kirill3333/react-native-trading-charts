@@ -18,6 +18,11 @@ inline constexpr float kBodyWidthToSlotRatio = 0.7f;
 inline constexpr float kMinimumBodyWidth = 1.0f;
 inline constexpr float kMaximumBodyWidth = 28.0f;
 
+// Stroke is always eight floats. A segment ends with (cap flag, tag).
+// A sector pair ends with a ray whose components cannot reach the tag.
+// Keep the discriminator in sync with the Metal and GLES vertex shaders.
+inline constexpr float kStrokeSegmentTag = 8.0f;
+
 size_t ColumnSampleLimit(float width);
 
 // Keep real samples (including their original colors and source indices) in
@@ -100,23 +105,47 @@ struct SeriesGeometryInput {
   bool rounded = false;
 };
 
-size_t SeriesGeometryFloatCapacity(const SeriesGeometryInput& input);
+inline PrimitiveKind CandlePrimitive(const ChartConfig& config) {
+  return config.series_type == SeriesType::kHollowCandlestick ||
+                 config.candle_radius > 0
+             ? PrimitiveKind::kSdfCandle
+             : PrimitiveKind::kCandle;
+}
 
-// Quads emitted per visible sample for the given series type
-// (histogram series tessellate outside this path and report 1).
-size_t SeriesQuadsPerSample(SeriesType type);
+inline bool UseCandleInstances(const ChartConfig& config,
+                               RendererCapabilities capabilities) {
+  if (config.series_type != SeriesType::kCandlestick &&
+      config.series_type != SeriesType::kHollowCandlestick) {
+    return false;
+  }
+  return CandlePrimitive(config) == PrimitiveKind::kSdfCandle
+             ? capabilities.sdf_candles
+             : capabilities.candles;
+}
+
+size_t SeriesGeometryFloatCapacity(const SeriesGeometryInput& input,
+                                   RendererCapabilities capabilities = {});
+
+// Main and additional series share the same renderer capability checks.
+void AppendSeriesGeometry(const SeriesGeometryInput& input,
+                          GeometryBuffer& geometry,
+                          RendererCapabilities capabilities);
 
 size_t SarGeometryFloatCapacity(const SeriesGeometryInput& input);
+
+void AppendSarInstances(const SeriesGeometryInput& input,
+                        const SeriesData& series, GeometryBuffer& geometry);
 
 void AppendSarGeometry(const SeriesGeometryInput& input,
                        const SeriesData& series, std::vector<float>& vertices);
 
+size_t BollStrokeFloatCapacity(const SeriesGeometryInput& input,
+                               RendererCapabilities capabilities);
+
 void AppendBollGeometry(const SeriesGeometryInput& input,
                         const SeriesConfig& series, bool fill,
-                        std::vector<float>& vertices);
-
-void AppendSeriesGeometry(const SeriesGeometryInput& input,
-                          std::vector<float>& vertices);
+                        GeometryBuffer& output,
+                        RendererCapabilities capabilities = {});
 
 }  // namespace trading_charts::internal
 

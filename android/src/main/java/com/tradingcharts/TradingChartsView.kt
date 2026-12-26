@@ -38,7 +38,26 @@ internal fun isPointInPanePlots(panes: List<PaneSnapshot>, x: Float, y: Float): 
 class TradingChartsView(context: Context) : FrameLayout(context) {
   private val engineHandle = ChartEngineNative.nativeCreate()
   private val contentBuffers = ContentVertexBufferPool()
-  private val renderer = ChartRenderer()
+  private var canvasFallback = false
+  private val renderer =
+      ChartRenderer(
+          resources,
+          {
+            post {
+              if (!disposed) {
+                canvasFallback = true
+                overlay.submit(lastSnapshot)
+              }
+            }
+          },
+      ) {
+        post {
+          if (!disposed) {
+            ChartEngineNative.nativeDisableInstancing(engineHandle)
+            scheduleFrame()
+          }
+        }
+      }
   private val plotView =
       GLSurfaceView(context).apply {
         setEGLContextClientVersion(3)
@@ -135,7 +154,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
     lastAppliedRevision = snapshot.revision
     renderer.submit(frame)
     pulseDot.apply(snapshot)
-    overlay.snapshot = snapshot
+    overlay.submit(if (canvasFallback || snapshot.needsCanvasLabels()) snapshot else null)
     plotView.requestRender()
     emitVisibleRangeChange(snapshot)
     emitSelectedCandleChange(snapshot)
@@ -314,7 +333,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
   }
 
   private fun isPointInPlot(x: Float, y: Float): Boolean {
-    val frame = overlay.snapshot ?: return false
+    val frame = lastSnapshot ?: return false
     // The frame's plot bounds describe only the main pane.
     return isPointInPanePlots(frame.panes, x, y)
   }

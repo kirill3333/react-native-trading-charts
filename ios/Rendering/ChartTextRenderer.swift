@@ -18,6 +18,13 @@ final class ChartTextRenderer {
     let texture: MTLTexture?
   }
 
+#if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS
+  private(set) var textureBytes = 0
+  var uploadedBytes: Int { content.pool.uploadedBytes + selection.pool.uploadedBytes + price.pool.uploadedBytes }
+  var capacityBytes: Int { content.pool.capacityBytes + selection.pool.capacityBytes + price.pool.capacityBytes }
+  var growths: Int { content.pool.growths + selection.pool.growths + price.pool.growths }
+#endif
+
   private let device: MTLDevice
   private let pipeline: MTLRenderPipelineState
   private let content: TextStream
@@ -75,6 +82,9 @@ final class ChartTextRenderer {
       }
     }
     let empty = content.count + selection.count + price.count == 0
+#if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS
+    textureBytes = empty ? 0 : atlas.pendingTextureBytes
+#endif
     let texture = empty ? nil : try atlas.publishedTexture(device: device)
     let first = try content.acquire()
     var leasedSelection: TextStream.Lease?
@@ -158,7 +168,7 @@ final class TextStream {
     }
   }
 
-  private let pool: ChartVertexBufferPool<MTLBuffer>
+  fileprivate let pool: ChartVertexBufferPool<MTLBuffer>
   private var instances: [Instance] = []
   private var serial: UInt64 = 0
   private var firstEnd = 0

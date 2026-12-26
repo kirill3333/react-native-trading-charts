@@ -13,6 +13,7 @@
 #include "cpp/chart_engine.h"
 #include "cpp/internal/pane_layout.h"
 #include "cpp/internal/render_snapshot_builder_impl.h"
+#include "cpp/internal/triangle_geometry.h"
 
 namespace trading_charts::internal {
 
@@ -40,11 +41,14 @@ std::shared_ptr<const RenderSnapshot> RenderSnapshotBuilder::Build() {
   AddBollFills();
   AddSeriesGeometry();
   AddAdditionalSeriesGeometry();
-  AddPaneSeparators();
-  AddPriceLineGeometry();
+  RectWriter foreground(*geometry_, {}, input_.capabilities.palette_rects);
+  AddPaneSeparators(foreground);
+  AddPriceLineGeometry(foreground);
   SetLineEndpoint();
-  AddCurrentPriceGeometry();
-  snapshot_->content_vertices = std::move(content_vertices_);
+  AddCurrentPriceGeometry(foreground);
+  foreground.Finish();
+  geometry_->Finish();
+  snapshot_->content_geometry = std::move(geometry_);
   AddCrosshair();
   BuildIndicatorLegends();
   return snapshot_;
@@ -56,25 +60,12 @@ std::shared_ptr<const RenderSnapshot> RenderSnapshotBuilder::Build() {
 bool RenderSnapshotBuilder::ReuseContent() {
   const std::shared_ptr<const RenderSnapshot>& previous = input_.previous;
   if (!previous || previous->content_revision != input_.content_revision ||
-      !previous->content_vertices) {
+      !previous->content_geometry) {
     return false;
   }
-  *snapshot_ = *previous;
+  // Selection, legends and fallback vertices are rebuilt, never copied.
+  static_cast<RenderContent&>(*snapshot_) = *previous;
   snapshot_->revision = input_.revision;
-  snapshot_->overlay_vertices.clear();
-  // Reset crosshair-derived fields; AddCrosshair repopulates them when the
-  // crosshair is active.
-  snapshot_->crosshair_visible = false;
-  snapshot_->crosshair_price = 0.0;
-  snapshot_->crosshair_x = 0.0f;
-  snapshot_->crosshair_y = 0.0f;
-  snapshot_->selected_candle = Candle{};
-  snapshot_->selected_change = 0.0;
-  snapshot_->selected_change_percent = 0.0;
-  snapshot_->selected_amplitude_percent = 0.0;
-  snapshot_->selected_percentages_valid = false;
-  snapshot_->active_pane_index = 0;
-  snapshot_->crosshair_series_values.clear();
   pane_y_min_.clear();
   pane_y_max_.clear();
   pane_y_min_.reserve(snapshot_->panes.size());

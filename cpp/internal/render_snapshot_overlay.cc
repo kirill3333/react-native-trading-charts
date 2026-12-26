@@ -18,7 +18,6 @@
 #include "cpp/internal/config_normalization.h"
 #include "cpp/internal/render_snapshot_builder.h"
 #include "cpp/internal/render_snapshot_builder_impl.h"
-#include "cpp/internal/triangle_geometry.h"
 
 namespace trading_charts::internal {
 
@@ -60,8 +59,8 @@ void RenderSnapshotBuilder::BuildMacdLegend(const SeriesData& series,
   const HistogramPoint* point = AtTimestamp(series.histogram, timestamp);
   legend.values[0] = {
       point ? point->value : 0.0,
-      point ? MacdHistogramColor(
-                  series, static_cast<size_t>(point - series.histogram.data()))
+      point ? HistogramPalette(config)[MacdHistogramIndex(
+                  series, static_cast<size_t>(point - series.histogram.data()))]
             : config.macd_positive_increasing,
       point != nullptr};
   legend.values[1] = LegendValue(AtTimestamp(series.candles, timestamp),
@@ -318,26 +317,7 @@ void RenderSnapshotBuilder::AddCrosshair() {
     snapshot_->selected_percentages_valid = true;
   }
 
-  const Color line_color =
-      WithAlpha(input_.config.crosshair, input_.config.crosshair_opacity);
-  if (input_.config.crosshair_dashed) {
-    EmitDashedVertical(snapshot_->overlay_vertices, snapshot_->crosshair_x,
-                       snapshot_->panes.front().plot.top,
-                       snapshot_->panes.back().plot.bottom,
-                       input_.config.display_scale, line_color);
-    EmitDashedHorizontal(snapshot_->overlay_vertices, touch_y, active_plot.left,
-                         active_plot.right, input_.config.display_scale,
-                         line_color);
-  } else {
-    AppendQuad(snapshot_->overlay_vertices,
-               snapshot_->crosshair_x - kOnePixelLineHalfWidth,
-               snapshot_->plot.top,
-               snapshot_->crosshair_x + kOnePixelLineHalfWidth,
-               snapshot_->panes.back().plot.bottom, line_color);
-    AppendQuad(snapshot_->overlay_vertices, active_plot.left,
-               touch_y - kOnePixelLineHalfWidth, active_plot.right,
-               touch_y + kOnePixelLineHalfWidth, line_color);
-  }
+  AddCrosshairGeometry(active_plot);
 }
 
 }  // namespace trading_charts::internal
