@@ -1,56 +1,115 @@
 ---
-description: 'Respond to candle selection, visible-range changes and native chart gestures.'
+description: 'Handle taps, selection, viewport changes and pane resizing.'
 ---
 
 # Events
 
-Events tell your React screen what the user is doing inside the native chart. For example, you can load older history when a pan reaches the left edge, update a details panel when a candle is selected, or remember pane heights after the user drags a separator.
+Pass callbacks to [TradingChartsView](/docs/api/view). Each handler receives a plain payload directly. `onSelectedCandleChange` takes two arguments. All times are milliseconds. Coordinates are relative to the chart view in iOS points or Android dp.
 
-Pass a callback prop to `TradingChartsView` for the interaction you need. Callbacks receive plain payload objects, so you can read `event.atStart` or `event.scale` directly. `onSelectedCandleChange` takes the selected candle and additional-series values as two arguments.
+## Taps
 
-The chart avoids sending unchanged values repeatedly. The table lists when each event fires; programmatic commands do not necessarily emit the same events as touch gestures.
+| Callback | Payload | When it fires |
+| --- | --- | --- |
+| `onMarkerPress` | [MarkerPressEvent](/docs/api/types#markerpressevent) | A tap hits a visible candle marker. |
+| `onPlotPress` | [PlotPressEvent](/docs/api/types#plotpressevent) | A tap lands inside a pane plot with main history loaded, including gaps. |
+| `onYAxisPress` | [YAxisPressEvent](/docs/api/types#yaxispressevent) | A tap lands on a visible Y axis. |
 
-| Property                 | Payload                                        | Emission behavior                                                                | Description                                                                       |
-| ------------------------ | ---------------------------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `onVisibleRangeChange`   | `VisibleRangeChangeEvent`                      | Visible indexes or total count changed                                           | Reports honest visible candle ranges; suppressed in data gaps.                    |
-| `onScaleChange`          | `{ scale }`                                    | User horizontal pinch, at most once per frame                                    | Absolute horizontal scale.                                                        |
-| `onYAxisScaleChange`     | `{ scale }`                                    | User main-axis drag, at most once per frame                                      | Absolute main Y scale.                                                            |
-| `onPaneResize`           | `PaneResizeEvent`                              | Separator drag                                                                   | Reports both adjacent pane weights.                                               |
-| `onPriceScaleChange`     | `PriceScaleChangeEvent`                        | User pane-axis drag                                                              | Reports the affected pane and scale.                                              |
-| `onSelectedCandleChange` | `(OhlcCandle \| null, CrosshairSeriesValue[])` | Selected candle or visible additional-series value changed, or selection cleared | Full OHLCV selection plus exact-timestamp series values.                          |
-| `onYAxisPress`           | `YAxisPressEvent`                              | Tap inside a visible pane Y-axis                                                 | Reports local layout coordinates, pane/scale IDs, and the exact price at the tap. |
+### Tap priority
 
-## Event payloads
+A tap stops at the first matching interactive target. A draggable price badge can overlap the axis, and a selected drawing can consume a tap on empty plot space to clear its selection.
 
-| Event           | Property                                              | Type      | Description                                                           |
-| --------------- | ----------------------------------------------------- | --------- | --------------------------------------------------------------------- |
-| Visible range   | `from`, `to`                                          | `number`  | Visible time boundaries in milliseconds.                              |
-| Visible range   | `firstVisibleIndex`, `lastVisibleIndex`               | `number`  | Inclusive visible main-series indexes.                                |
-| Visible range   | `totalCount`                                          | `number`  | Total main candle count.                                              |
-| Visible range   | `atStart`, `atEnd`                                    | `boolean` | Whether the viewport touches a data boundary.                         |
-| Scale           | `scale`                                               | `number`  | Absolute scale where `1` is the configured baseline.                  |
-| Pane resize     | `firstPaneId`, `secondPaneId`                         | `string`  | Adjacent pane IDs.                                                    |
-| Pane resize     | `firstHeightWeight`, `secondHeightWeight`             | `number`  | Current relative weights.                                             |
-| Pane resize     | `finished`                                            | `boolean` | Whether the drag has ended.                                           |
-| Price scale     | `paneId`, `priceScaleId`                              | `string`  | Changed pane and scale IDs.                                           |
-| Price scale     | `scale`                                               | `number`  | Absolute price scale.                                                 |
-| Selected candle | `timestamp`, `open`, `high`, `low`, `close`, `volume` | `number`  | Selected OHLCV values exposed as `OhlcCandle`.                        |
-| Y-axis press    | `x`, `y`                                              | `number`  | Local React Native layout coordinates (points on iOS, dp on Android). |
-| Y-axis press    | `price`                                               | `number`  | Price mapped from the pane's immutable visible range.                 |
-| Y-axis press    | `paneId`, `priceScaleId`                              | `string`  | Pane and price scale under the tap.                                   |
+| Platform | Order before a plot tap |
+| --- | --- |
+| iOS | Interactive price level → Y-axis reset → axis handler → drawing → marker |
+| Android | Interactive price level → Y-axis reset → drawing → axis handler → marker |
 
-Moving within the same unchanged candle does not emit another selection. A
-cleared selection emits `null` once. Programmatic `zoom`, `scrollToRealTime`,
-`fitContent`, and `setHistory` do not emit gesture scale events.
+Reset applies to the second tap on the Y axis with `gestures.panY` enabled. The first tap can still fire `onYAxisPress`. To collect drawing anchors, temporarily omit `onDrawingInteraction` and disable the touch crosshair. See [drawing tools](/docs/drawing-tools).
 
-## Additional-series selection values
+With `onMarkerPress` set, a [marker](/docs/candle-markers) consumes the tap before plot selection. Its `timestamp` identifies the candle and `ids` lists every event in input order. A handled axis tap reports `price`, `x`, `y`, `paneId` and `priceScaleId` and leaves selection unchanged. To add a level, call [setPriceLine](/docs/api/commands#setpriceline) explicitly.
 
-The second argument to `onSelectedCandleChange` is a readonly array of `CrosshairSeriesValue`. Narrow on `kind`: `ohlc` carries `candle`; `scalar` carries `value`; `macd` carries `macd`, `signal`, and `histogram`. Williams %R uses `kind: 'scalar'` and `sourceType: 'ohlcvWilliamsR'`. KDJ uses `kind: 'kdj'` with numeric or null `k`, `d` and `j` fields. Every item includes `seriesId`, `paneId`, and `priceScaleId`. Unmatched timestamps and warm-up components return `null`; clearing selection delivers a null candle and an empty array.
+A marker's touch area can extend into the Y axis. Both platforms check the axis before the marker. A handled axis tap skips the marker, plot and crosshair. If the axis has no handler or the tap misses it, the marker can still receive the tap.
 
-Callbacks receive plain payloads, not React Native event wrappers. Do not access `event.nativeEvent`.
+A plot tap can also toggle the crosshair. Disabling the crosshair leaves `onPlotPress` available. Use `barTimestamp` to distinguish a candle hit from empty space. The touch crosshair can snap across a gap even when the plot event has no matching candle.
+
+| Plot field | Meaning |
+| --- | --- |
+| `paneId`, `priceScaleId` | Pane and scale at the tap. |
+| `x`, `y` | View coordinates, including any preceding panes. |
+| `value` | Unrounded value on the touched pane's scale. This can be a price, volume or indicator value. |
+| `timestamp` | With time spacing, the time under the finger, rounded to milliseconds, or `null` before the epoch. With logical spacing, the matched candle timestamp or `null`. |
+| `barTimestamp` | Nearest main candle within half a nominal interval or logical slot. Otherwise `null`. |
+
+Use the pane ID and a null check to handle taps on main candles only. A timestamp of zero is valid.
+
+```tsx
+import { TradingChartsView } from 'react-native-trading-charts';
+
+export function InspectPlot({ chartId }: { chartId: string }) {
+  return (
+    <TradingChartsView
+      chartId={chartId}
+      style={{ height: 360 }}
+      crosshair={{ enabled: false }}
+      onPlotPress={({ paneId, barTimestamp, value }) => {
+        if (paneId !== 'main' || barTimestamp === null) return;
+        console.log(barTimestamp, value);
+      }}
+    />
+  );
+}
+```
+
+## Viewport and layout
+
+| Callback | Payload | When it fires |
+| --- | --- | --- |
+| `onVisibleRangeChange` | [VisibleRangeChangeEvent](/docs/api/types#visiblerangechangeevent) | First visible index, last visible index or total candle count changes while at least one candle is visible. |
+| `onScaleChange` | `{ scale }` | A pinch changes horizontal scale. |
+| `onYAxisScaleChange` | `{ scale }` | An axis drag changes the main vertical scale. |
+| `onPriceScaleChange` | `{ paneId, priceScaleId, scale }` | An axis drag changes a pane's vertical scale. |
+| `onPaneResize` | [PaneResizeEvent](/docs/api/types#paneresizeevent) | A separator drag changes adjacent weights or finishes. |
+
+The visible range includes `from`, `to`, inclusive `firstVisibleIndex` and `lastVisibleIndex`, `totalCount`, `atStart` and `atEnd`. Use `atStart` for [pagination](/docs/data#load-older-history). With time spacing, `from` and `to` are the viewport edges and can include fractional milliseconds or padding. With logical spacing, they are the first and last visible candle times. For one visible candle, the event extends `to` by one nominal interval.
+
+Call [getVisibleTimeRange](/docs/api/commands#getvisibletimerange) to read the range between events. For a single visible candle in logical mode, the method returns equal bounds.
+
+Scale events report absolute values relative to the configured baseline. Pinch and main-axis callbacks fire at most once per frame. Programmatic viewport changes do not emit gesture scale events. To persist a pane resize, save `firstHeightWeight` and `secondHeightWeight` under `firstPaneId` and `secondPaneId` when `finished` is true.
+
+## Selection
+
+`onSelectedCandleChange(candle, seriesValues)` fires when the selected candle or a visible series value changes. Moving within an unchanged candle produces no repeat event.
+
+Selection events reflect the latest state on each frame. If the chart reported a selection, dismissing the crosshair or calling [clear](/docs/api/commands#clear) sends `(null, [])` once on the next frame. Clearing an unselected chart emits nothing.
+
+The first argument is the main candle. The second contains one entry per visible additional series in an active pane. Each [CrosshairSeriesValue](/docs/api/types#crosshairseriesvalue) includes `seriesId`, `paneId` and `priceScaleId`. Check `kind` before reading the value. Missing timestamps and components still warming up yield `null`.
+
+| `kind` | Series | Fields |
+| --- | --- | --- |
+| `ohlc` | Candles and bars | `candle` |
+| `scalar` | Line, area, baseline, histogram, SMA, EMA, RSI, Williams %R, SAR | `value` |
+| `boll` | Bollinger Bands | `upper`, `middle`, `lower` |
+| `macd` | MACD | `macd`, `signal`, `histogram` |
+| `kdj` | KDJ | `k`, `d`, `j` |
 
 ## Handle selection
 
-Load history into the view using its `chartId`. This handler checks each item's `kind` before reading its value, then clears the summary when the user dismisses the selection.
+Load history with the same `chartId` you pass to this component.
 
 <<< ../../examples/events.tsx
+
+## Drawing edits
+
+`onDrawingInteraction` receives a [DrawingInteractionEvent](/docs/api/types#drawinginteractionevent).
+A tap reports `part: 0` and the next selection ID, with zero clearing selection.
+Dragging an endpoint reports part 1 or 2. Part 3 moves the entire object.
+For affected anchors, add `dt` milliseconds and compute `value * factor + dv`.
+For a shared ID, match the original `time` and `value` independently on endpoint edits.
+
+Native preview ends on release. To accept the edit, replace `drawings` with
+the updated anchors. Keeping the current array rejects the proposal, including
+when the handler never schedules a React update. Cancellation emits no move.
+[useDrawingEditor](/docs/api/use-drawing-editor) handles these updates automatically.
+
+## Level interaction
+
+`onPriceLineInteraction` receives a [PriceLineInteractionEvent](/docs/api/types#pricelineinteractionevent) with `id`, `price`, `proposedPrice` and `dragged` for levels opted in through [priceLineRules](/docs/price-markers#interactive-levels). The ID identifies the saved level. Taps pass the current price twice. A completed drag proposes a tick-rounded price. During a drag the native renderer moves the preview locally. A canceled gesture emits no proposal. Level rules work independently of `onMarkerPress`. An interactive level consumes its tap before the axis, marker or plot.

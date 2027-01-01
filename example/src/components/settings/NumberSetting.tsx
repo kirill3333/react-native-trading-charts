@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { createThemedStyles } from '../../createThemedStyles';
 import { type AppThemeColors } from '../../theme';
 import { useAppTheme } from '../../themeContext';
+import { StudyEditorContext } from './SettingsSection';
 import { SettingsRow } from './SettingsRow';
 import {
   MAX_INTEGER_SETTING_VALUE,
@@ -27,10 +28,12 @@ export function NumberSetting({
   value,
   integer = false,
   allowNonPositive = false,
-  updateWhileEditing = false,
+  updateWhileEditing: immediate,
   validate,
   onValueChange,
 }: NumberSettingProps) {
+  const editing = useContext(StudyEditorContext);
+  const updateWhileEditing = immediate ?? editing;
   const theme = useAppTheme();
   const styles = THEMED_STYLES[theme.mode];
   const [draft, setDraft] = useState<{

@@ -1,17 +1,13 @@
-import { create } from 'zustand';
+import { editableStore } from './editableStore';
 
 type ChartControlsState = {
-  activeChartId: string | null;
   showWilliamsR: boolean;
   showKdj: boolean;
   showMacd: boolean;
   showRsi: boolean;
   showVolume: boolean;
   showPerformance: boolean;
-  activateChart: (
-    chartId: string,
-    options?: { showPerformance?: boolean }
-  ) => void;
+  resetPanels: () => void;
   toggleWilliamsR: () => void;
   toggleKdj: () => void;
   toggleMacd: () => void;
@@ -20,41 +16,42 @@ type ChartControlsState = {
   togglePerformance: () => void;
 };
 
-type ChartControlValues = Pick<
-  ChartControlsState,
-  | 'activeChartId'
-  | 'showWilliamsR'
-  | 'showKdj'
-  | 'showMacd'
-  | 'showRsi'
-  | 'showVolume'
-  | 'showPerformance'
->;
-
-const INITIAL_CONTROLS = {
-  activeChartId: null,
+const DEFAULT_PANELS = {
   showWilliamsR: false,
   showKdj: false,
   showMacd: false,
-  showRsi: true,
+  showRsi: false,
   showVolume: true,
   showPerformance: false,
-} satisfies ChartControlValues;
+};
 
-export const useChartControlsStore = create<ChartControlsState>((set) => ({
-  ...INITIAL_CONTROLS,
-  activateChart: (activeChartId, options) =>
-    set({
-      ...INITIAL_CONTROLS,
-      activeChartId,
-      showPerformance: options?.showPerformance ?? false,
-    }),
-  toggleWilliamsR: () =>
-    set((state) => ({ showWilliamsR: !state.showWilliamsR })),
-  toggleKdj: () => set((state) => ({ showKdj: !state.showKdj })),
-  toggleMacd: () => set((state) => ({ showMacd: !state.showMacd })),
-  toggleRsi: () => set((state) => ({ showRsi: !state.showRsi })),
-  toggleVolume: () => set((state) => ({ showVolume: !state.showVolume })),
-  togglePerformance: () =>
-    set((state) => ({ showPerformance: !state.showPerformance })),
-}));
+export const chartControls = editableStore<ChartControlsState>(
+  (set) => ({
+    ...DEFAULT_PANELS,
+    resetPanels: () => set(DEFAULT_PANELS),
+    toggleWilliamsR: () =>
+      set((state) => ({ showWilliamsR: !state.showWilliamsR })),
+    toggleKdj: () => set((state) => ({ showKdj: !state.showKdj })),
+    toggleMacd: () => set((state) => ({ showMacd: !state.showMacd })),
+    toggleRsi: () => set((state) => ({ showRsi: !state.showRsi })),
+    toggleVolume: () => set((state) => ({ showVolume: !state.showVolume })),
+    togglePerformance: () =>
+      set((state) => ({ showPerformance: !state.showPerformance })),
+  }),
+  ({
+    showVolume,
+    showRsi,
+    showKdj,
+    showMacd,
+    showWilliamsR,
+    showPerformance,
+  }) => ({
+    showVolume,
+    showRsi,
+    showKdj,
+    showMacd,
+    showWilliamsR,
+    showPerformance,
+  })
+);
+export const useChartControlsStore = chartControls.useStore;

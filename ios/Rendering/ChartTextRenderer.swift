@@ -6,9 +6,17 @@ import MetalKit
 import os
 
 final class ChartTextRenderer {
-  private struct SelectionKey: Equatable {
+  private struct SelectionKey: Hashable {
     let timestamp: Double?
     let position: Float
+    let inlinePrice: SIMD4<Float>
+
+    init(_ frame: ChartRenderFrame, cursor: CGRect) {
+      timestamp = frame.crosshairVisible ? frame.crosshairTime : nil
+      position = frame.crosshairVisible ? frame.crosshairX : 0
+      inlinePrice = cursor.isNull ? .zero :
+        SIMD4(Float(cursor.minX), Float(cursor.minY), Float(cursor.width), Float(cursor.height))
+    }
   }
 
   struct Batch {
@@ -44,9 +52,17 @@ final class ChartTextRenderer {
   private let selection: TextStream
   private let price: TextStream
   private var atlas = ChartGlyphAtlas(scale: 1)
+  var levelHits: [LevelHit] { layout?.levelHits ?? [] }
   private var layout: ChartLabelLayout?
   private var previous: ChartRenderFrame?
   private var selectionKey: SelectionKey?
+  // A Y-only move or a return to the same snapped bar can reuse the entire
+  // tooltip. Content and legend layout changes invalidate its placement.
+  private var selections: [SelectionKey: TextStream.SavedSelection] = [:]
+  private var timeLabels: [TextPresentation] = []
+  private var scaleLabels: [PaneAxisLabels] = []
+  private var timeOcclusion = CGRect.null
+  private var priceOcclusion = CGRect.null
 
   init(device: MTLDevice, pipeline: MTLRenderPipelineState) {
     self.device = device
@@ -64,6 +80,7 @@ final class ChartTextRenderer {
   }
 
   func invalidateLegendLayout() {
+    selections.removeAll(keepingCapacity: true)
     // The tooltip also uses the occupied legend rows for positioning.
     selectionKey = nil
   }
@@ -117,30 +134,60 @@ final class ChartTextRenderer {
     // Only publish the cache key after every stream has built successfully.
     previous = nil
     let sameContent = old?.contentRevision == frame.contentRevision
+    let newTimes = !sameContent && old?.matchesTimes(frame, layout) != true
+    let newScales = !sameContent && old?.matchesScales(frame) != true
+    let newDecorations = !sameContent && old?.matchesDecorations(frame) != true
     if !sameContent {
-      if old?.matchesTimes(frame, layout) != true {
-        try times.build(times: layout.timeLabels(frame: frame), atlas: atlas)
+      if !selections.isEmpty { selections.removeAll(keepingCapacity: true) }
+      if newTimes {
+        timeLabels = layout.timeLabels(frame: frame)
+        selectionKey = nil
       }
-      if old?.matchesScales(frame) != true {
-        try scales.build(scales: layout.scaleLabels(frame: frame), atlas: atlas)
+      if newDecorations {
+        let reuseLines = old?.matchesLineLabels(frame) == true
+        try content.build(layout.staticLabels(frame: frame, reuseLines: reuseLines), atlas: atlas)
       }
-      if old?.matchesDecorations(frame) != true {
-        try content.build(layout.staticLabels(frame: frame), atlas: atlas)
-      }
+      if newScales { scaleLabels = layout.scaleLabels(frame: frame) }
       if old == nil || frame.crosshairVisible || old?.indicatorLegendCount != 0 || frame.indicatorLegendCount != 0 {
         selectionKey = nil
       }
     }
-    let selected = SelectionKey(timestamp: frame.crosshairVisible ? frame.selectedCandle.timestamp : nil,
-                                position: frame.crosshairVisible ? frame.crosshairX : 0)
+    let priceChanged = !sameContent || old?.matchesPrice(frame) != true
+    let cursor = priceChanged ? layout.crosshairPrice(frame: frame) : nil
+    let selected = SelectionKey(frame, cursor: layout.inlineCursor)
     if selectionKey != selected {
       selectionKey = nil
-      let legends = layout.legendLabels(frame: frame)
-      try selection.build(legends, layout.selectionLabels(frame: frame), atlas: atlas)
+      let next: CGRect
+      if let cached = selections[selected] {
+        selection.restore(cached)
+        next = cached.occlusion
+      } else {
+        let legends = layout.legendLabels(frame: frame)
+        let labels = layout.selectionLabels(frame: frame)
+        try selection.build(legends, labels, atlas: atlas)
+        next = labels?.time.box.frame.insetBy(dx: -2, dy: 0) ?? .null
+        if labels != nil, selection.count <= 256 {
+          // Retain a full back-and-forth scrub over a typical visible window.
+          if selections.count >= 96 { selections.removeAll(keepingCapacity: true) }
+          selections[selected] = selection.save(occlusion: next)
+        }
+      }
+      if newTimes || timeLabels.contains(where: { $0.frame.intersects(next) != $0.frame.intersects(timeOcclusion) }) {
+        try times.build(times: timeLabels, excluding: next, atlas: atlas)
+      }
+      timeOcclusion = next
       selectionKey = selected
     }
-    if !sameContent || old?.matchesPrice(frame) != true {
-      try price.build(layout.crosshairPrice(frame: frame), atlas: atlas)
+    if priceChanged {
+      try price.build(cursor, atlas: atlas)
+      var next = cursor?.box.frame.insetBy(dx: 0, dy: -1) ?? .null
+      // A relocated badge on the plot never hides a scale label.
+      if next.maxX <= CGFloat(frame.plot.right) { next = .null }
+      if newScales || newDecorations
+        || scaleLabels.contains(where: { $0.visibilityChanged(from: priceOcclusion, to: next) }) {
+        try scales.build(scales: scaleLabels, excluding: next, obstacles: layout.priceObstacles, atlas: atlas)
+      }
+      priceOcclusion = next
     }
     previous = frame
   }
@@ -160,6 +207,11 @@ final class ChartTextRenderer {
     batch.selection.draw(encoder, batch.selection.firstEnd..<batch.selection.secondEnd) // time
     batch.content.draw(encoder, batch.content.firstEnd..<batch.content.count) // later badges, extrema and lines
     batch.selection.draw(encoder, batch.selection.secondEnd..<batch.selection.count) // tooltip
+  }
+
+  func drawMarkers(_ markers: ChartMarkerOverlay, frame: ChartRenderFrame,
+                   encoder: MTLRenderCommandEncoder, size: CGSize) {
+    markers.draw(frame, device: device, pipeline: pipeline, encoder: encoder, size: size)
   }
 
   func release(_ batch: Batch) {
@@ -240,7 +292,7 @@ private extension ChartRenderFrame {
 
 /// A stream owns its upload revisions. The command retains an immutable lease, including draw ranges.
 final class TextStream {
-  private struct Instance {
+  struct Instance {
     let rect: SIMD4<Float>
     let color: SIMD4<Float>
     let border: SIMD4<Float>
@@ -299,25 +351,51 @@ final class TextStream {
     pool.release(lease.slot)
   }
 
+  // Retain CPU instances only. A replay acquires a fresh lease through the
+  // usual pool and never mutates a slot still in use by a command buffer.
+  struct SavedSelection {
+    let instances: [Instance]
+    let first: Int
+    let second: Int
+    let occlusion: CGRect
+  }
+
+  func save(occlusion: CGRect) -> SavedSelection {
+    SavedSelection(instances: instances, first: firstEnd, second: secondEnd, occlusion: occlusion)
+  }
+
+  func restore(_ saved: SavedSelection) {
+    serial &+= 1
+    instances = saved.instances
+    firstEnd = saved.first
+    secondEnd = saved.second
+  }
+
   private func begin() {
     serial &+= 1
     instances.removeAll(keepingCapacity: true)
   }
 
-  func build(times: [TextPresentation], atlas: ChartGlyphAtlas) throws {
+  func build(times: [TextPresentation], excluding: CGRect, atlas: ChartGlyphAtlas) throws {
     begin()
-    for label in times { try append(label, atlas) }
+    for label in times where !excluding.intersects(label.frame) { try append(label, atlas) }
   }
 
-  func build(scales: [PaneAxisLabels], atlas: ChartGlyphAtlas) throws {
+  func build(scales: [PaneAxisLabels], excluding: CGRect, obstacles: [CGRect], atlas: ChartGlyphAtlas) throws {
     begin()
     for pane in scales {
-      for label in pane.labels { try append(label, atlas, pane: pane.clip) }
+      for label in pane.labels {
+        let bounds = label.frame.offsetBy(dx: 0, dy: pane.clip.minY).insetBy(dx: 0, dy: -1)
+        if !bounds.intersects(excluding) && !obstacles.contains(where: { $0.intersects(bounds) }) {
+          try append(label, atlas, pane: pane.clip)
+        }
+      }
     }
   }
 
   func build(_ labels: StaticPresentation, atlas: ChartGlyphAtlas) throws {
     begin()
+    for link in labels.links { try append(link, atlas) }
     for line in labels.priceLines where line.order < 0 { try append(line.badge, atlas) }
     try append(labels.currentPrice, atlas)
     firstEnd = count
@@ -326,6 +404,7 @@ final class TextStream {
     for box in labels.extrema.backgrounds { try append(box, atlas) }
     for label in labels.extrema.labels { try append(label, atlas) }
     for line in labels.priceLines { try append(line.label, atlas) }
+    try append(labels.currentTitle, atlas)
   }
 
   func build(_ legends: [TextPresentation], _ labels: SelectionPresentation?, atlas: ChartGlyphAtlas) throws {
@@ -337,7 +416,14 @@ final class TextStream {
     if let tooltip = labels?.tooltip {
       try append(tooltip.box, atlas)
       for label in tooltip.lines { try append(label, atlas) }
-      if let values = tooltip.values { try append(values, atlas) }
+      for (index, row) in tooltip.values.enumerated() {
+        // Keep the column clip and round each baseline exactly once, just
+        // as when shaping a multi-line string.
+        let ascender = tooltip.valueAscender
+        let offset = ((CGFloat(index) * tooltip.valueHeight + ascender) * atlas.scale).rounded()
+          - (ascender * atlas.scale).rounded()
+        try append(row, atlas, offsetY: offset)
+      }
     }
   }
 
@@ -362,7 +448,9 @@ final class TextStream {
       params: SIMD4(-1, -1, Float(box.border.radius * scale), Float(box.border.width * scale))))
   }
 
-  private func append(_ label: TextPresentation, _ atlas: ChartGlyphAtlas, pane: CGRect? = nil) throws {
+  private func append(
+    _ label: TextPresentation, _ atlas: ChartGlyphAtlas, pane: CGRect? = nil, offsetY: CGFloat = 0
+  ) throws {
     guard !label.frame.isEmpty else { return }
     let run = try atlas.run(for: label.layout)
     let scale = atlas.scale
@@ -370,19 +458,26 @@ final class TextStream {
     let clip = pane?.intersection(frame) ?? frame
     guard !clip.isEmpty else { return }
     let originX = (frame.minX * scale).rounded()
-    let originY = (frame.minY * scale).rounded()
-    let pixels = CGRect(x: (clip.minX * scale).rounded(), y: (clip.minY * scale).rounded(),
-                        width: (clip.width * scale).rounded(), height: (clip.height * scale).rounded())
+    let originY = (frame.minY * scale).rounded() + offsetY
+    // Clip in run-local pixels. The glyph bounds are already integral and
+    // have positive extents. Only the label origin moves during a scale drag.
+    let left = (clip.minX * scale).rounded() - originX
+    let top = (clip.minY * scale).rounded() - originY
+    let right = left + (clip.width * scale).rounded()
+    let bottom = top + (clip.height * scale).rounded()
     for item in run.glyphs {
       let glyph = item.glyph
-      let bounds = glyph.bounds.offsetBy(dx: originX, dy: originY)
-      let rect = bounds.intersection(pixels)
-      guard !rect.isEmpty else { continue }
+      let bounds = glyph.bounds
+      let x = max(bounds.origin.x, left)
+      let y = max(bounds.origin.y, top)
+      let width = min(bounds.origin.x + bounds.size.width, right) - x
+      let height = min(bounds.origin.y + bounds.size.height, bottom) - y
+      guard width > 0, height > 0 else { continue }
       instances.append(Instance(
-        rect: SIMD4(Float(rect.minX), Float(rect.minY), Float(rect.width), Float(rect.height)),
+        rect: SIMD4(Float(originX + x), Float(originY + y), Float(width), Float(height)),
         color: item.color, border: .zero,
-        params: SIMD4(Float(glyph.texels.minX + rect.minX - bounds.minX),
-                      Float(glyph.texels.minY + rect.minY - bounds.minY), item.intrinsicColor ? 1 : 0, 0)))
+        params: SIMD4(Float(glyph.texels.origin.x + x - bounds.origin.x),
+                      Float(glyph.texels.origin.y + y - bounds.origin.y), item.intrinsicColor ? 1 : 0, 0)))
     }
   }
 }
@@ -398,7 +493,19 @@ private extension UIColor {
 private extension ChartGlyphAtlas {
   func run(for layout: ChartTextLayout) throws -> Run {
     if let cached = layout.glyphRun, cached.atlas === self { return cached }
-    let string = layout.attributedString
+    if let line = layout.numeric {
+      let baseline = (line.font.ascender * scale).rounded()
+      let color = try line.color.textRGBA()
+      let glyphs = try line.glyphs.indices.compactMap { index -> ColoredGlyph? in
+        let glyph = try positionedGlyph(line.glyphs[index], font: line.font,
+                                        position: line.positions[index], baseline: baseline)
+        return glyph.bounds.isEmpty ? nil : ColoredGlyph(glyph: glyph, color: color, intrinsicColor: false)
+      }
+      let result = Run(atlas: self, glyphs: glyphs)
+      layout.glyphRun = result
+      return result
+    }
+    guard let string = layout.attributedString else { throw Failure.unsupported }
     var glyphs: [ColoredGlyph] = []
     var top: CGFloat = 0
     // Tooltip columns have explicit line breaks, fixed paragraph heights and per-row colors.
@@ -412,19 +519,22 @@ private extension ChartGlyphAtlas {
       }
       let range = NSRange(location: start, length: contentEnd - start)
       let line = range.length == text.length ? string : string.attributedSubstring(from: range)
-      try shape(line, baseline: ((top + font.ascender) * scale).rounded(), into: &glyphs)
+      try shape(line, measured: layout.measuredLine, baseline: ((top + font.ascender) * scale).rounded(), into: &glyphs)
       let paragraph = string.attribute(.paragraphStyle, at: start, effectiveRange: nil) as? NSParagraphStyle
       top += max(font.lineHeight, paragraph?.minimumLineHeight ?? 0)
       start = end
     }
+    layout.measuredLine = nil
     let result = Run(atlas: self, glyphs: glyphs)
     layout.glyphRun = result
     return result
   }
 
-  func shape(_ string: NSAttributedString, baseline: CGFloat, into glyphs: inout [ColoredGlyph]) throws {
+  func shape(
+    _ string: NSAttributedString, measured: CTLine?, baseline: CGFloat, into glyphs: inout [ColoredGlyph]
+  ) throws {
     guard string.length > 0 else { return }
-    let line = CTLineCreateWithAttributedString(string)
+    let line = measured ?? CTLineCreateWithAttributedString(string)
     guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { throw Failure.unsupported }
     for run in runs {
       let attributes = CTRunGetAttributes(run) as NSDictionary
@@ -437,12 +547,15 @@ private extension ChartGlyphAtlas {
       let intrinsicColor = CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs)
       let count = CTRunGetGlyphCount(run)
       guard count > 0 else { continue }
-      var ids = [CGGlyph](repeating: 0, count: count)
-      var positions = [CGPoint](repeating: .zero, count: count)
-      CTRunGetGlyphs(run, CFRange(location: 0, length: count), &ids)
-      CTRunGetPositions(run, CFRange(location: 0, length: count), &positions)
-      for index in ids.indices {
-        let glyph = try positionedGlyph(ids[index], font: font, position: positions[index], baseline: baseline)
+      let ids = CTRunGetGlyphsPtr(run)
+      let positions = CTRunGetPositionsPtr(run)
+      for index in 0..<count {
+        var identifier: CGGlyph = 0
+        var position = CGPoint.zero
+        let range = CFRange(location: index, length: 1)
+        if let ids { identifier = ids[index] } else { CTRunGetGlyphs(run, range, &identifier) }
+        if let positions { position = positions[index] } else { CTRunGetPositions(run, range, &position) }
+        let glyph = try positionedGlyph(identifier, font: font, position: position, baseline: baseline)
         if !glyph.bounds.isEmpty {
           glyphs.append(ColoredGlyph(glyph: glyph, color: rgba, intrinsicColor: intrinsicColor))
         }

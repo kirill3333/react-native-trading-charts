@@ -5,9 +5,21 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <vector>
 
 namespace trading_charts::internal {
+
+float ProjectLogValueY(const Rect& plot, double value, double low,
+                       double high) {
+  if (value <= 0) {
+    return plot.bottom + plot.Height();
+  }
+  const double start = std::log(low);
+  return plot.bottom - static_cast<float>((std::log(value) - start) /
+                                          (std::log(high) - start)) *
+                           plot.Height();
+}
 
 std::vector<Rect> ComputePaneRects(const ChartConfig& config,
                                    const std::vector<PaneConfig>& panes,

@@ -1,4 +1,5 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { createThemedStyles } from '../createThemedStyles';
 import { type PerformanceSample } from '../performance';
@@ -58,6 +59,7 @@ export function PerformanceReadout({
 }) {
   const { mode } = useAppTheme();
   const styles = THEMED_STYLES[mode];
+  const [details, setDetails] = useState(false);
   const compact = android && !landscape;
   const main = sample?.threads.find((thread) => thread.isMainThread);
   const js = sample?.threads.find((thread) => thread.isJSThread);
@@ -104,8 +106,19 @@ export function PerformanceReadout({
       <View style={[styles.row, compact && styles.compactRow]}>
         {cpu}
         {fps}
+        {!android && sample?.metal && (
+          <Pressable
+            accessibilityLabel="Metal details"
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: details }}
+            onPress={() => setDetails(!details)}
+          >
+            <Text style={styles.details}>{details ? '−' : '＋'}</Text>
+          </Pressable>
+        )}
       </View>
-      {!android && sample && <MetalReadout sample={sample} />}
+      {!android && sample?.metal && details && <MetalReadout sample={sample} />}
     </View>
   );
 }
@@ -150,6 +163,12 @@ function PerformanceMetric({
 function createStyles(colors: AppThemeColors) {
   return StyleSheet.create({
     row: { flexDirection: 'row', columnGap: 12 },
+    metal: { marginTop: 6, gap: 2 },
+    details: {
+      color: colors.text,
+      fontSize: 12,
+      fontVariant: ['tabular-nums'],
+    },
     panel: {
       paddingHorizontal: 14,
       paddingVertical: 10,
@@ -157,8 +176,6 @@ function createStyles(colors: AppThemeColors) {
       borderBottomColor: colors.borderSubtle,
       borderBottomWidth: StyleSheet.hairlineWidth,
     },
-    metal: { marginTop: 6, gap: 2 },
-    details: { color: colors.text, fontSize: 12, fontVariant: ['tabular-nums'] },
     compactPanel: { paddingHorizontal: 10, paddingVertical: 8 },
     compactRow: { columnGap: 6 },
     compactLabel: { fontSize: 12 },

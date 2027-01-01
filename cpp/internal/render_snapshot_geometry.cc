@@ -45,6 +45,7 @@ void GeometryBuffer::CommitInstances(PrimitiveKind kind, size_t first_float,
     return;
   }
   CommitTriangles(first_float);
+  instance_mask |= 1U << static_cast<unsigned>(kind);
   const size_t stride = PrimitiveStride(kind);
   const size_t floats = data.size() - first_float;
   assert(floats % stride == 0);
@@ -194,6 +195,53 @@ void AppendHorizontalDashes(RectWriter& rectangles, float y, float left,
   }
 }
 
+// Resolve after layout so a drawable resize also updates dotted spacing.
+PriceStroke ResolvePriceStroke(const SnapshotBuildInput& input,
+                               PriceStroke stroke) {
+  if (stroke.width == 0) {
+    stroke.width = input.drawable_width > 0 && input.width > 0
+                       ? input.width / input.drawable_width
+                       : 1.0f;
+  }
+  return stroke;
+}
+
+struct PricePattern {
+  float dash;
+  float gap;
+};
+
+PricePattern Pattern(const PriceStroke& stroke, float scale, bool current) {
+  if (stroke.style == PriceStrokeStyle::kDotted) {
+    return {stroke.width, std::max(stroke.width, 2.0f * scale)};
+  }
+  return {(current ? kPriceLineDashLength : kDashLength) * scale,
+          (current ? kPriceLineDashGap : kDashGap) * scale};
+}
+
+void AppendPriceStroke(RectWriter& rectangles, const Rect& plot, float y,
+                       const PriceStroke& stroke, Color color, float scale,
+                       bool current) {
+  if (!stroke.visible || stroke.opacity == 0) {
+    return;
+  }
+  const size_t index = rectangles.SelectColor(WithAlpha(color, stroke.opacity));
+  const float half = stroke.width * 0.5f;
+  const float top = std::max(plot.top, y - half);
+  const float bottom = std::min(plot.bottom, y + half);
+  if (stroke.style == PriceStrokeStyle::kSolid) {
+    rectangles.Append(plot.left, top, plot.right, bottom, index);
+    return;
+  }
+  const auto [dash, gap] = Pattern(stroke, scale, current);
+  const size_t count = SegmentCount(plot.left, plot.right, dash + gap);
+  float x = plot.left;
+  for (size_t i = 0; i < count; ++i) {
+    rectangles.Append(x, top, std::min(x + dash, plot.right), bottom, index);
+    x += dash + gap;
+  }
+}
+
 void EmitDashedHorizontal(std::vector<float>& out, float y, float left,
                           float right, float display_scale,
                           const Color& color) {
@@ -310,8 +358,24 @@ void RenderSnapshotBuilder::ReserveGeometry() {
       (snapshot_->x_ticks.size() + snapshot_->pane_y_ticks.size()) *
           rect_stride +
       SeriesGeometryFloatCapacity(series_input, input_.capabilities);
+  // Include the studies in the initial allocation. Growing here otherwise
+  // copies the entire preceding candle and volume payload on dense frames.
+  if (input_.studies.profile) {
+    float_count += input_.studies.profile->bins * rect_stride;
+    if (rectangles) {
+      ++instance_batches;
+    }
+  }
+  if (strokes && input_.studies.vwap) {
+    const size_t visible = series_input.end_index - series_input.first_index;
+    const size_t points =
+        std::min(visible + 2, ColumnSampleLimit(snapshot_->plot.Width()));
+    // One segment and one join per point, plus the two end caps.
+    float_count += (2 * points + 2) * PrimitiveStride(PrimitiveKind::kStroke);
+    ++instance_batches;
+  }
   const size_t separators = snapshot_->panes.size() - 1;
-  const size_t levels = snapshot_->price_lines.size();
+  const size_t levels = visible_price_line_count_;
   const float scale = input_.config.display_scale;
   float_count += separators * rect_stride;
   if (rectangles) {
@@ -320,16 +384,27 @@ void RenderSnapshotBuilder::ReserveGeometry() {
     constexpr size_t kColors = RectPalette{}.size();
     instance_batches += (colors + kColors - 1) / kColors;
   }
-  const auto dash_count = [&](float dash, float gap) {
+  const auto price_count = [&](const PriceStroke& stroke,
+                               bool current) -> size_t {
+    if (!stroke.visible || stroke.opacity == 0) {
+      return 0;
+    }
+    if (stroke.style == PriceStrokeStyle::kSolid) {
+      return 1;
+    }
+    const auto [dash, gap] =
+        Pattern(ResolvePriceStroke(input_, stroke), scale, current);
     return SegmentCount(snapshot_->plot.left, snapshot_->plot.right,
-                        dash * scale + gap * scale);
+                        dash + gap);
   };
   if (input_.config.show_current_price) {
     float_count +=
-        dash_count(kPriceLineDashLength, kPriceLineDashGap) * rect_stride;
+        price_count(input_.config.current_price_stroke, true) * rect_stride;
   }
   if (levels > 0) {
-    float_count += levels * dash_count(kDashLength, kDashGap) * rect_stride;
+    float_count += levels *
+                   price_count(input_.config.price_line_stroke, false) *
+                   rect_stride;
   }
   for (size_t index = 0; index < input_.additional_series.size(); ++index) {
     const SeriesData& series = input_.additional_series[index];
@@ -939,32 +1014,47 @@ void RenderSnapshotBuilder::AddPaneSeparators(RectWriter& rectangles) {
 }
 
 void RenderSnapshotBuilder::BuildPriceLines() {
-  if (!input_.config.show_y_axis || snapshot_->panes.empty() ||
-      !snapshot_->panes.front().scale_visible) {
+  if (snapshot_->panes.empty() || (!input_.config.inline_price_labels &&
+                                   (!input_.config.show_y_axis ||
+                                    !snapshot_->panes.front().scale_visible))) {
     return;
   }
   snapshot_->price_lines.reserve(input_.price_lines.size());
   for (const PriceLine& price_line : input_.price_lines) {
-    if (price_line.price < y_min_ || price_line.price > y_max_) {
+    const double price = price_line.preview.value_or(price_line.price);
+    if (PriceInRange(price)) {
+      ++visible_price_line_count_;
+    } else if (!input_.config.pin_price_lines_to_edge) {
       continue;
     }
     snapshot_->price_lines.push_back(PriceLineSnapshot{
         price_line.id,
-        price_line.price,
+        price,
         price_line.label,
         price_line.color,
-        ProjectY(price_line.price),
+        PriceLabelY(price),
+        price_line.stroke,
     });
   }
 }
 
 void RenderSnapshotBuilder::AddPriceLineGeometry(RectWriter& rectangles) {
   const float scale = input_.config.display_scale;
+  const auto stroke =
+      ResolvePriceStroke(input_, input_.config.price_line_stroke);
   for (const PriceLineSnapshot& price_line : snapshot_->price_lines) {
-    AppendHorizontalDashes(rectangles, price_line.y, snapshot_->plot.left,
-                           snapshot_->plot.right, kDashLength * scale,
-                           kDashGap * scale,
-                           rectangles.SelectColor(price_line.color));
+    if (!PriceInRange(price_line.price)) {
+      continue;
+    }
+    const auto& config = input_.config;
+    auto effective = stroke;
+    if (price_line.stroke >= 0) {
+      effective.style = static_cast<PriceStrokeStyle>(price_line.stroke);
+    }
+    AppendPriceStroke(rectangles, snapshot_->plot, price_line.y, effective,
+                      config.override_price_line_color ? config.price_line_color
+                                                       : price_line.color,
+                      scale, false);
   }
 }
 
@@ -1009,27 +1099,16 @@ void RenderSnapshotBuilder::AddCurrentPriceGeometry(RectWriter& rectangles) {
       current_price_up ? input_.config.current_price_label_up
                        : input_.config.current_price_label_down;
 
-  const bool price_in_range =
-      current_value >= y_min_ && current_value <= y_max_;
+  const bool price_in_range = PriceInRange(current_value);
   if (price_in_range || input_.config.pin_current_price_to_edge) {
     snapshot_->current_price_visible = true;
-    const bool price_above_range = current_value > y_max_;
-    const bool price_below_range = current_value < y_min_;
-    if (price_above_range) {
-      snapshot_->current_price_y = snapshot_->plot.top;
-    } else if (price_below_range) {
-      snapshot_->current_price_y = snapshot_->plot.bottom;
-    } else {
-      snapshot_->current_price_y = ProjectY(current_value);
-    }
+    snapshot_->current_price_y = PriceLabelY(current_value);
   }
   if (price_in_range) {
-    const float dash = kPriceLineDashLength * input_.config.display_scale;
-    const float gap = kPriceLineDashGap * input_.config.display_scale;
-    AppendHorizontalDashes(
-        rectangles, snapshot_->current_price_y, snapshot_->plot.left,
-        snapshot_->plot.right, dash, gap,
-        rectangles.SelectColor(snapshot_->current_price_color));
+    AppendPriceStroke(
+        rectangles, snapshot_->plot, snapshot_->current_price_y,
+        ResolvePriceStroke(input_, input_.config.current_price_stroke),
+        snapshot_->current_price_color, input_.config.display_scale, true);
   }
 }
 

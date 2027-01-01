@@ -51,9 +51,31 @@ using namespace facebook::react;
     [_host applyConfigJson:
                [NSString stringWithUTF8String:newViewProps.configJson.c_str()]];
   }
+  if (needsInitialProps || oldViewProps.drawingsJson != newViewProps.drawingsJson) {
+    [_host applyDrawingsJson:[NSString stringWithUTF8String:newViewProps.drawingsJson.c_str()]];
+  }
+  if (needsInitialProps || oldViewProps.priceLineRulesJson != newViewProps.priceLineRulesJson) {
+    [_host applyPriceLineRulesJson:[NSString stringWithUTF8String:newViewProps.priceLineRulesJson.c_str()]];
+  }
+  if (needsInitialProps || oldViewProps.markersJson != newViewProps.markersJson) {
+    [_host applyMarkersJson:[NSString stringWithUTF8String:newViewProps.markersJson.c_str()]];
+  }
+  if (needsInitialProps ||
+      oldViewProps.suppressSelectionEvents != newViewProps.suppressSelectionEvents ||
+      oldViewProps.suppressPriceScaleEvents != newViewProps.suppressPriceScaleEvents) {
+    [_host suppressSelectionEvents:newViewProps.suppressSelectionEvents
+                 priceScaleEvents:newViewProps.suppressPriceScaleEvents];
+  }
+  if (needsInitialProps || oldViewProps.markerPressEnabled != newViewProps.markerPressEnabled) {
+    [_host setMarkerPressEnabled:newViewProps.markerPressEnabled];
+  }
   if (needsInitialProps ||
       oldViewProps.yAxisPressEnabled != newViewProps.yAxisPressEnabled) {
     [_host setYAxisPressEnabled:newViewProps.yAxisPressEnabled];
+  }
+  if (needsInitialProps ||
+      oldViewProps.plotPressEnabled != newViewProps.plotPressEnabled) {
+    [_host setPlotPressEnabled:newViewProps.plotPressEnabled];
   }
   NSString *newChartId =
       [NSString stringWithUTF8String:newViewProps.chartId.c_str()];
@@ -268,6 +290,53 @@ using namespace facebook::react;
 
 - (NSString *)priceLinesJson {
   return [_host priceLinesJson];
+}
+
+- (void)chartHostView:(TCChartHostView *)host
+           plotPressX:(double)x
+                    y:(double)y
+                value:(double)value
+            timestamp:(double)timestamp
+         barTimestamp:(double)barTimestamp
+               paneId:(NSString *)paneId
+         priceScaleId:(NSString *)priceScaleId {
+  if (!_eventEmitter) return;
+  auto emitter = std::static_pointer_cast<const TradingChartsViewEventEmitter>(
+      _eventEmitter);
+  emitter->onPlotPress({paneId.UTF8String ?: "", priceScaleId.UTF8String ?: "",
+                        x, y, value, timestamp, barTimestamp});
+}
+
+- (void)chartHostView:(TCChartHostView *)host drawingId:(int32_t)drawingId
+                 part:(int32_t)part time:(double)time value:(double)value
+            deltaTime:(double)deltaTime deltaValue:(double)deltaValue factor:(double)factor {
+  if (!_eventEmitter) return;
+  auto emitter = std::static_pointer_cast<const TradingChartsViewEventEmitter>(_eventEmitter);
+  emitter->onDrawingInteraction({drawingId, part, time, value, deltaTime, deltaValue, factor});
+}
+
+- (void)chartHostView:(TCChartHostView *)host levelId:(NSString *)levelId
+                price:(double)price proposedPrice:(double)proposedPrice dragged:(BOOL)dragged {
+  if (!_eventEmitter) return;
+  auto emitter = std::static_pointer_cast<const TradingChartsViewEventEmitter>(_eventEmitter);
+  emitter->onPriceLineInteraction({levelId.UTF8String ?: "", price, proposedPrice, static_cast<bool>(dragged)});
+}
+
+- (void)chartHostView:(TCChartHostView *)host
+          markerTime:(double)timestamp
+             idsJson:(NSString *)idsJson {
+  if (!_eventEmitter) return;
+  auto emitter = std::static_pointer_cast<const TradingChartsViewEventEmitter>(
+      _eventEmitter);
+  emitter->onMarkerPress({timestamp, idsJson.UTF8String ?: "[]"});
+}
+
+- (NSArray<NSNumber *> *)navigate:(NSString *)action
+                            first:(double)first
+                           second:(double)second
+                             snap:(NSString *)snap
+                            align:(NSString *)align {
+  return [_host navigate:action first:first second:second snap:snap align:align];
 }
 
 - (void)zoomByScale:(double)scale {

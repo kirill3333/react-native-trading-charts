@@ -400,14 +400,36 @@ struct TradeAggregationConfig {
   TradingCalendarConfig calendar;
 };
 
+enum class PriceStrokeStyle : std::uint8_t { kDashed, kSolid, kDotted };
+
+struct PriceStroke {
+  PriceStrokeStyle style = PriceStrokeStyle::kDashed;
+  bool visible = true;
+  // Native view units. Zero selects a one-pixel hairline at snapshot time.
+  float width = 0.0f;
+  float opacity = 1.0f;
+};
+
 struct ChartConfig {
+  PriceStroke current_price_stroke;
+  PriceStroke price_line_stroke;
+  Color price_line_color;
+  bool inline_price_labels = false;
+  bool pin_price_lines_to_edge = false;
+  bool crosshair_tap = true;
+  bool crosshair_hold = true;
+  bool crosshair_haptics = false;
   BaselineConfig baseline;
   Resolution resolution;
   TradeAggregationConfig trade_aggregation;
+  int crosshair_snap = 0;
   int initial_visible_count = 100;
   double default_scale = 1.0;
   double default_y_scale = 1.0;
+  double right_padding = 2.5;
+  double reference_price = 0;
   float display_scale = 1.0f;
+  float crosshair_offset = 0;
   SeriesType series_type = SeriesType::kCandlestick;
   float candle_radius = 0.0f;
   float bar_line_width = 1.0f;
@@ -445,24 +467,28 @@ struct ChartConfig {
   float grid_opacity = 0.75f;
   float crosshair_opacity = 0.85f;
 
-  bool show_x_axis = true;
   float x_axis_height = 26.0f;
   std::string x_locale = "en-GB";
   std::string x_time_zone = "UTC";
   bool show_seconds = false;
   bool logical_spacing = false;
 
+  bool compact_values = false;
+  bool override_price_line_color = false;
+  bool show_x_axis = true;
   bool show_y_axis = true;
   float y_axis_width = 64.0f;
   double y_scale_margin_top = 0.2;
   double y_scale_margin_bottom = 0.1;
-  bool compact_values = false;
   int precision = 2;
   double min_move = 0.01;
   std::string y_locale = "en-GB";
   std::string currency_symbol;
   bool use_grouping = true;
 
+  bool logarithmic = false;
+  bool pan_y = false;
+  bool allow_marker_overlap = false;
   bool allow_pan = true;
   bool allow_zoom = true;
   bool allow_y_axis_scale = true;
@@ -489,6 +515,7 @@ struct Rect {
   float top = 0.0f;
   float right = 0.0f;
   float bottom = 0.0f;
+  bool logarithmic = false;
 
   float Width() const { return right - left; }
   float Height() const { return bottom - top; }
@@ -508,12 +535,159 @@ struct PriceExtremum {
   bool label_on_right = true;
 };
 
+struct Drawing {
+  double start;
+  double first;
+  double end;
+  double second;
+  Color color;
+  float width;
+  int kind;
+  bool handles;
+  int id = 0;
+  bool selected = false;
+  bool locked = false;
+};
+
+// Shared coordinates keep the edges of compound drawings joined. A zero
+// part is selection, 1/2 are endpoints and 3 translates the whole object.
+struct DrawingEdit {
+  int id = -1;
+  int part = 0;
+  double time = 0;
+  double value = 0;
+  double dt = 0;
+  double dv = 0;
+  double factor = 1;
+  bool linked = false;
+
+  Drawing Apply(Drawing shape) const {
+    if (part == 0 || shape.id != id) {
+      return shape;
+    }
+    const auto shift_anchor = [&](int point, double& t, double& v) {
+      if (!linked && part != 3 && part != point) {
+        return;
+      }
+      if (part == 3 || t == time) {
+        t += dt;
+      }
+      if (part == 3 || v == value) {
+        v = v * factor + dv;
+      }
+    };
+    shift_anchor(1, shape.start, shape.first);
+    shift_anchor(2, shape.end, shape.second);
+    return shape;
+  }
+};
+
+namespace internal {
+struct AnchoredVwap {
+  double from;
+  double to;
+  int source;
+  Color color;
+  float width;
+};
+struct VolumeProfile {
+  double from;
+  double to;
+  size_t bins;
+  double width_percent;
+  Color color;
+  Color poc;
+};
+struct RangeStudies {
+  std::optional<AnchoredVwap> vwap;
+  std::optional<VolumeProfile> profile;
+};
+
+struct VwapPoint {
+  size_t index;
+  double mean;
+  double volume;
+};
+
+// Owned exclusively by the current snapshot builder, never by a published
+// frame.
+struct VwapColumns {
+  struct Sample {
+    size_t index;
+    float x;
+  };
+  std::vector<Sample> samples;
+  double from = 0;
+  double to = 0;
+  float left = 0;
+  float right = 0;
+  bool logical = false;
+  size_t first = 0;
+  size_t last = 0;
+};
+
+struct StudyCache {
+  VwapColumns columns;
+  std::vector<VwapPoint> points;
+  size_t processed = 0;
+  std::vector<double> rows;
+  size_t first = 0;
+  size_t end = 0;
+  double low = 0;
+  double high = 0;
+  size_t shifts = 0;
+
+  void InvalidateFrom(size_t index) {
+    if (index <= columns.last) {
+      columns.samples.clear();
+    }
+    while (!points.empty() && points.back().index >= index) {
+      points.pop_back();
+    }
+    if (index < processed) {
+      processed = index;
+    }
+    if (index < end) {
+      rows.clear();
+    }
+  }
+};
+}  // namespace internal
+
+struct MarkerAnchor {
+  double timestamp;
+  bool below;
+  float half_width;
+  float half_height;
+  size_t group = 0;
+  double priority = 0;
+  double time = 0;
+  double price = 0;
+  Color color{};
+  int kind = 0;
+};
+
+// Classification is shared by synchronous and worker snapshots. Uniform
+// badges have one group per time, equal extents and equal priority.
+struct MarkerSet {
+  std::vector<MarkerAnchor> anchors;
+  bool uniform_badges = true;
+};
+
+struct MarkerPoint {
+  size_t index;
+  float x;
+  float y;
+};
+
 struct PriceLine {
   std::string id;
   double price = 0.0;
   std::string label;
   std::string color_hex;
   Color color;
+  int stroke = -1;
+  std::optional<double> preview = std::nullopt;
 };
 
 struct PriceLineSnapshot {
@@ -522,6 +696,7 @@ struct PriceLineSnapshot {
   std::string label;
   Color color;
   float y = 0.0f;
+  int stroke = -1;
 };
 
 // A scale mutation can hide the crosshair without changing any price scale.
@@ -532,6 +707,34 @@ struct ScaleYResult {
   std::string price_scale_id;
   double scale = 1.0;
   bool is_main_pane = false;
+};
+
+// Status values form the private navigation bridge ABI. No snapshot fields
+// change.
+enum class NavigationStatus : std::uint8_t {
+  kApplied = 0,
+  kEmpty = 1,
+  kGap = 2,
+  kBefore = 3,
+  kAfter = 4,
+  kNotVisible = 5,
+  kDisabled = 6,
+  kInvalid = 7
+};
+struct NavigationResult {
+  NavigationStatus status;
+  // Applied range: [from, to]. Applied target: [timestamp, clamped].
+  double first = 0;
+  double second = 0;
+  int Code() const { return static_cast<int>(status); }
+};
+
+struct PlotHit {
+  bool valid = false;
+  size_t pane_index = 0;
+  double value = 0;
+  double timestamp = -1;
+  double bar_timestamp = -1;
 };
 
 struct YAxisValue {
@@ -692,6 +895,8 @@ struct GeometryBuffer {
   std::vector<float> data;
   std::vector<DrawBatch> batches;
   size_t triangle_floats = 0;
+  // One bit per nonempty instance kind for O(1) pipeline readiness checks.
+  std::uint32_t instance_mask = 0;
 
   void CommitInstances(PrimitiveKind kind, size_t first_float, DrawParams first,
                        DrawParams second, DrawParams clip = {},
@@ -725,6 +930,7 @@ struct RenderContent {
   std::vector<AxisTick> pane_y_ticks;
   std::vector<PaneSnapshot> panes;
   std::vector<PriceLineSnapshot> price_lines;
+  std::shared_ptr<const std::vector<MarkerPoint>> marker_points;
   PriceExtremum visible_maximum;
   PriceExtremum visible_minimum;
   ChartConfig config;
@@ -757,6 +963,7 @@ static_assert(sizeof(CrosshairInstances) == 16 * sizeof(float));
 struct RenderSnapshot : RenderContent {
   CrosshairInstances crosshair_instances;
   uint64_t revision = 0;
+  double crosshair_time = 0.0;
   double crosshair_price = 0.0;
   double selected_change = 0.0;
   double selected_change_percent = 0.0;
@@ -807,7 +1014,14 @@ class ChartEngine {
                                 bool histogram);
   bool SetSeriesLegendVisible(const std::string& series_id, bool visible);
   bool SetPaneHeight(const std::string& pane_id, double height_weight);
+  // Timestamp, flags (1 below, 2 horizontal or 4 vertical stack), optional
+  // scale.
+  bool SetDrawings(const double* values, size_t count);
+  bool SetMarkerAnchors(const double* values, size_t count, size_t stride = 2);
   bool SetPriceLine(const PriceLine& price_line);
+  bool SetLevelStyle(const std::string& id, int stroke);
+  bool PreviewLevel(const std::string& id, double expected, double proposed,
+                    bool active);
   bool RemovePriceLine(const std::string& price_line_id);
   bool ClearPriceLines();
   std::vector<PriceLine> PriceLines() const;
@@ -844,6 +1058,7 @@ class ChartEngine {
   void ResetForReuse();
 
   bool Pan(float delta_pixels);
+  bool PanY(float delta_pixels, bool reset);
   bool Zoom(double scale, float focus_x);
   // Programmatic zoom anchored at the live edge. Intentionally not gated by
   // `allow_zoom`, which only restricts the pinch gesture.
@@ -858,6 +1073,15 @@ class ChartEngine {
   void FitContent();
   void SetCrosshair(bool active, float x, float y);
   std::optional<YAxisValue> YAxisValueAt(float y);
+  int SelectDrawing(float x, float y);
+  bool BeginDrawingDrag(float x, float y);
+  bool MoveDrawing(float x, float y);
+  DrawingEdit EndDrawingDrag(bool commit);
+
+  PlotHit PlotValueAt(float x, float y);
+  NavigationResult Navigate(const std::string& action, double first,
+                            double second, const std::string& snap,
+                            const std::string& align);
 
   size_t CandleCount() const;
 
@@ -921,6 +1145,19 @@ class ChartEngine {
   std::vector<PaneConfig> panes_{PaneConfig{}};
   std::vector<SeriesData> additional_series_;
   std::vector<PriceLine> price_lines_;
+  std::shared_ptr<const std::vector<Drawing>> drawings_;
+  struct DrawingDrag {
+    DrawingEdit edit;
+    Rect plot;
+    double left, right, low, high;
+    float x, y;
+    int kind;
+    double earliest, latest, max_magnitude;
+  };
+  std::optional<DrawingDrag> drawing_drag_;
+  std::optional<DrawingDrag> DrawingHitLocked(float x, float y, bool drag);
+  internal::RangeStudies studies_;
+  std::shared_ptr<const MarkerSet> marker_anchors_;
   RendererCapabilities capabilities_;
   bool panes_resizable_ = false;
   float drawable_width_ = 0.0f;
@@ -931,9 +1168,14 @@ class ChartEngine {
   double horizontal_scale_base_span_ = 1.0;
   bool viewport_initialized_ = false;
   double y_range_multiplier_ = 1.0;
+  double manual_center_ = 0;
+  double manual_span_ = 0;
   bool crosshair_active_ = false;
   float crosshair_touch_x_ = 0.0f;
   float crosshair_touch_y_ = 0.0f;
+  std::optional<size_t> crosshair_bar_;
+  std::optional<double> crosshair_execution_;
+  double crosshair_time_ = 0;
   std::optional<double> last_trade_timestamp_;
   uint64_t revision_ = 0;
   uint64_t content_revision_ = 0;
@@ -946,6 +1188,16 @@ class ChartEngine {
       const std::vector<PaneConfig>& panes, const ChartConfig& config) const;
   // Moved out while a worker owns it. Reuse only after building has ended.
   struct SnapshotStorage {
+    std::unique_ptr<internal::StudyCache> studies;
+    internal::StudyCache* StudyStorage(const internal::RangeStudies& config) {
+      if (!config.vwap && !config.profile) {
+        return nullptr;
+      }
+      if (!studies) {
+        studies = std::make_unique<internal::StudyCache>();
+      }
+      return studies.get();
+    }
     std::vector<Candle> candles;
     std::vector<SeriesData> series;
   };
@@ -957,6 +1209,11 @@ class ChartEngine {
   void MarkDirtyLocked();
   void MarkCrosshairDirtyLocked();
   void ClearLocked(MutationScope& mutation);
+  NavigationResult VisibleRangeLocked() const;
+  NavigationResult SetRangeLocked(MutationScope& mutation, double from,
+                                  double to);
+  void MoveWindowLocked(MutationScope& mutation, double left, double right);
+  std::shared_ptr<const RenderSnapshot> SnapshotLocked();
   double XDomainUnitLocked() const;
   double CandleXLocked(size_t index) const;
   double DataXMinLocked() const;

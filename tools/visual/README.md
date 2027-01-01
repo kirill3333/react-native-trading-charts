@@ -20,9 +20,13 @@ directory under `build/visual/`. It contains actual PNGs and a
 ## Reproducible environments
 
 - iOS references use the iPhone 17 Pro simulator with iOS 26.4 on Apple
-  silicon. Use Xcode with the simulator SDK and Metal support. Set
+  silicon. The `ios-27` set uses iPhone 17 Pro with iOS 27.3. The runner
+  selects by simulator major version because Core Text glyphs differ. The
+  two new geometry scenes hide labels and share the same iOS reference pixels.
+  Use Xcode with the simulator SDK and Metal support. Set
   `IOS_SIMULATOR_UDID` to select one of several booted simulators.
-- Android references use an API 35 arm64 emulator with GLES3. Use the same
+- Android references use an API 35 arm64 emulator with GLES3. On Apple silicon,
+  use `-gpu host`. SwiftShader can rasterize edges differently. Use the same
   Android SDK and JDK as the example build. The runner uses
   `$ANDROID_HOME/platform-tools/adb` or `adb` on PATH. It defaults to
   `adb -e`. Set `ANDROID_SERIAL` to choose a specific emulator. It installs
@@ -33,20 +37,33 @@ directory under `build/visual/`. It contains actual PNGs and a
 ## Coverage
 
 `fixtures.ts` passes deterministic OHLCV data and the public
-`resolveChartConfig` output to both adapters. The nine scenes generate
-13 frames per platform at 1×, 2× and 3×, with light and dark themes.
+`resolveChartConfig` output to both adapters. The eleven scenes generate
+15 frames per platform at 1×, 2× and 3×, with light and dark themes.
 They cover candles, hollow and rounded bodies, bars, dashed lines with a
 gap, area and baseline fills, all nine indicators, multiple panes, price
 levels, extrema, axes, legends, crosshairs, tooltips and Cyrillic labels.
+The drawing scene covers a ray, ruler, edit handles and a compound risk/reward
+drawing. The studies scene combines anchored VWAP with a visible volume profile.
+The iOS host test also toggles marker callbacks and checks rule retention and reuse.
 Selected frames reuse the preceding chart and check content revision reuse.
 Each of the four selected scenes also compares incremental rendering with
 a full text buffer rebuild for the same snapshot. Vertical and horizontal
 crosshair moves, price line removal, a live candle update, pan, zoom and
-selection clearing must match byte for byte. These checks do not use additional golden images.
+selection clearing must match byte for byte. The candles scene also pins two custom prices above and below the visible
+range and checks that the lower pane stays unchanged. These checks do not
+use additional golden images.
+
+Android also checks the crosshair badge text for main, secondary and volume
+scales. iOS checks that clearing a reported selection sends one dismissal
+and recycling the view sends none.
 
 The standalone simulator binary compiles the shared C++ engine and Swift
-rendering sources, loads the Metal source at runtime and uses the renderer's
-embedded pipelines for the remaining primitives. It renders to a shared
+rendering sources. A fresh process without the resource bundle checks automatic
+fallback to the embedded shader source and creation of all nine pipelines.
+With the bundle installed, it runs every scene twice with independent pipeline caches,
+once with only the simulator metallib and once with only the embedded source.
+It checks all nine pipelines, compares the two renders byte for byte and then
+compares the output with the references. It renders to a shared
 BGRA texture using the same encoder as an on-screen frame. Android runs
 the regular `ChartRenderer` under EGL with an RGBA8 texture framebuffer.
 Only the test runners perform synchronous GPU readback. The host normalizes

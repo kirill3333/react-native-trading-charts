@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'chart-engine-state-protocol.md'
       - 'assets/**'
       - 'package.json'
       - 'yarn.lock'

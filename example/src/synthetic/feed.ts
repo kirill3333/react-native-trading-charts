@@ -8,6 +8,8 @@ import {
   extendAllTimeExtremes,
   type AllTimeExtremes,
 } from '../allTimeExtremes';
+import { type Book, emptyBook } from '../stores/paperTrading';
+import { syntheticBook } from './activity';
 import { SyntheticGenerator } from './generator';
 import { type SyntheticSettings } from './settings';
 
@@ -17,6 +19,8 @@ export type SyntheticFeedApi = Pick<
 >;
 
 export type SyntheticFeedSnapshot = {
+  initialBook: Book;
+  barTimes: readonly number[];
   candleCount: number;
   lastPrice: number;
   allTimeExtremes: AllTimeExtremes | null;
@@ -28,6 +32,8 @@ export function initialSyntheticSnapshot(
   settings: SyntheticSettings
 ): SyntheticFeedSnapshot {
   return {
+    initialBook: emptyBook,
+    barTimes: [],
     candleCount: 0,
     lastPrice: settings.minPrice + (settings.maxPrice - settings.minPrice) / 2,
     allTimeExtremes: null,
@@ -136,6 +142,8 @@ export class SyntheticFeed {
     for (const candle of this.history) candle.timestamp += offset;
     this.charts.setHistory(this.chartId, this.history);
     this.snapshot = {
+      initialBook: syntheticBook(this.history, this.settings.activity),
+      barTimes: this.history.map((bar) => bar.timestamp),
       candleCount: this.history.length,
       lastPrice: this.history.at(-1)?.close ?? this.snapshot.lastPrice,
       allTimeExtremes: extendAllTimeExtremes(null, this.history),
@@ -179,12 +187,15 @@ export class SyntheticFeed {
   }
 
   private recordTrades(trades: ReadonlyArray<TradeEvent>) {
-    let { candleCount, lastPrice } = this.snapshot;
+    let { candleCount, lastPrice, barTimes } = this.snapshot;
     let high = this.snapshot.allTimeExtremes?.high ?? -Infinity;
     let low = this.snapshot.allTimeExtremes?.low ?? Infinity;
     for (const trade of trades) {
       const bucket = Math.floor(trade.timestamp / 1_000) * 1_000;
-      if (bucket > this.lastBucket) candleCount += 1;
+      if (bucket > this.lastBucket) {
+        candleCount += 1;
+        barTimes = [...barTimes, bucket];
+      }
       this.lastBucket = bucket;
       this.lastTimestamp = trade.timestamp;
       lastPrice = trade.price;
@@ -198,6 +209,7 @@ export class SyntheticFeed {
         : { high, low };
     this.snapshot = {
       ...this.snapshot,
+      barTimes,
       candleCount,
       lastPrice,
       allTimeExtremes,

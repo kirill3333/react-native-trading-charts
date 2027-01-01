@@ -536,13 +536,25 @@ void BM_SnapshotCrosshairOnly(benchmark::State& state) {
   state.counters["candles"] = static_cast<double>(total_count);
 }
 
-void BM_PanAndSnapshot(benchmark::State& state) {
+void MeasurePan(benchmark::State& state, size_t marker_stride) {
   const size_t total_count = static_cast<size_t>(state.range(0));
   const size_t visible_count = static_cast<size_t>(state.range(1));
   const std::vector<double> history = MakeHistory(total_count);
   auto engine = MakeEngine(visible_count);
   if (!LoadHistory(state, *engine, history)) return;
   benchmark::DoNotOptimize(engine->Snapshot().get());
+  if (marker_stride != 0) {
+    std::vector<double> anchors;
+    for (size_t i = 0; i < total_count; i += marker_stride) {
+      anchors.push_back(static_cast<double>(i) * kMinuteMilliseconds);
+      anchors.push_back(static_cast<double>(i % 2));
+    }
+    if (!engine->SetMarkerAnchors(anchors.data(), anchors.size()) ||
+        !engine->Snapshot()->marker_points) {
+      state.SkipWithError("Expected visible markers");
+      return;
+    }
+  }
   if (!engine->Pan(16.0f) || !engine->Pan(-16.0f)) {
     state.SkipWithError("Pan preflight reached a viewport boundary");
     return;
@@ -563,6 +575,12 @@ void BM_PanAndSnapshot(benchmark::State& state) {
 
   SetSnapshotCounters(state, *last_snapshot);
   state.counters["candles"] = static_cast<double>(total_count);
+}
+
+void BM_PanAndSnapshot(benchmark::State& state) { MeasurePan(state, 0); }
+
+void BM_MarkerPan(benchmark::State& state) {
+  MeasurePan(state, static_cast<size_t>(state.range(2)));
 }
 
 void BM_ZoomAndSnapshot(benchmark::State& state) {
@@ -606,6 +624,12 @@ void SnapshotArguments(benchmark::Benchmark* benchmark_case) {
   benchmark_case->Args({100000, 5000});
 }
 
+void MarkerArguments(benchmark::Benchmark* benchmark_case) {
+  benchmark_case->Args({10000, 50, 7});
+  benchmark_case->Args({10000, 50, 1});
+  benchmark_case->Args({100000, 5000, 1});
+}
+
 void InteractionArguments(benchmark::Benchmark* benchmark_case) {
   benchmark_case->Args({10000, 50});
   benchmark_case->Args({10000, 500});
@@ -633,6 +657,7 @@ BENCHMARK(BM_SnapshotCold)->Apply(SnapshotArguments);
 BENCHMARK(BM_SnapshotCached)->Apply(SnapshotArguments);
 BENCHMARK(BM_SnapshotCrosshairOnly)->Apply(InteractionArguments);
 BENCHMARK(BM_PanAndSnapshot)->Apply(InteractionArguments);
+BENCHMARK(BM_MarkerPan)->Apply(MarkerArguments);
 BENCHMARK(BM_ZoomAndSnapshot)->Apply(InteractionArguments);
 
 }  // namespace

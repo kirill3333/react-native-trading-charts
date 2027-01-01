@@ -407,10 +407,12 @@ describe('chart settings', () => {
       },
     });
     expect(config.appearance).toMatchObject({
-      backgroundColor: '#100C18',
+      backgroundColor: '#0B0B0D',
       tooltip: { backgroundOpacity: 0.85 },
     });
-    expect(config.appearance.currentPrice?.label?.border).toBeUndefined();
+    expect(config.appearance.currentPrice?.label?.border).toEqual({
+      radius: 4,
+    });
     expect(config.appearance.crosshair?.priceLabel?.border).toBeUndefined();
     expect(config.appearance.crosshair?.timeLabel?.border).toBeUndefined();
     expect(config.appearance.tooltip?.border).toBeUndefined();
@@ -720,4 +722,40 @@ describe('chart settings', () => {
     expect(shouldUseSignificantPriceFormat(0.1)).toBe(false);
     expect(shouldUseSignificantPriceFormat(1)).toBe(false);
   });
+});
+
+it('passes general cursor, axis and gesture settings to the shared chart configuration', () => {
+  const settings = settingsWith({
+    scaleMode: 'percentage',
+    rightPadding: 8,
+    panY: true,
+    crosshairActivation: 'longPress',
+    crosshairSnap: 'ohlc',
+    crosshairOffset: 46,
+    crosshairHaptics: true,
+    compactTooltip: true,
+  });
+  const market = {
+    minMove: 0.01,
+    precision: 2,
+    useSignificantPriceFormat: false,
+  };
+  const config = buildChartViewConfig(settings, {
+    ...market,
+    referencePrice: 125,
+  });
+  expect(config).toMatchObject({
+    xAxis: { rightPadding: 8 },
+    yAxis: { scaleMode: 'percentage', referencePrice: 125 },
+    gestures: { panY: true },
+    crosshair: {
+      snap: 'ohlc',
+      offsetY: 46,
+      haptics: true,
+      activation: 'longPress',
+      showTooltipHeader: false,
+      tooltipFields: ['close', 'changePercent', 'volume'],
+    },
+  });
+  expect(buildChartViewConfig(settings, market).yAxis.scaleMode).toBe('linear');
 });

@@ -98,6 +98,175 @@ void ChartEngine::MarkCrosshairDirtyLocked() {
   dirty_ = true;
 }
 
+bool ChartEngine::SetDrawings(const double* values, size_t count) {
+  constexpr size_t kStride = 9;
+  if (count % kStride != 0 || (count && !values)) {
+    return false;
+  }
+  internal::RangeStudies studies;
+  std::shared_ptr<std::vector<Drawing>> drawings;
+  if (count) {
+    drawings = std::make_shared<std::vector<Drawing>>();
+    drawings->reserve(count / kStride);
+    for (size_t i = 0; i < count; i += kStride) {
+      const auto* v = values + i;
+      if (!std::all_of(v, v + kStride,
+                       [](double x) { return std::isfinite(x); }) ||
+          v[0] < 0 || v[2] < 0 || v[4] < 0 || v[4] > 0xffffff || v[5] < 0 ||
+          v[5] > 1 || v[6] <= 0 || v[6] > 8 || v[7] < 0 || v[7] > 7 ||
+          v[7] != std::floor(v[7])) {
+        return false;
+      }
+      const auto rgb = static_cast<unsigned>(v[4]);
+      const Color color{static_cast<float>(rgb >> 16) / 255,
+                        static_cast<float>((rgb >> 8) & 255) / 255,
+                        static_cast<float>(rgb & 255) / 255,
+                        static_cast<float>(v[5])};
+      if (v[7] == 6) {
+        if (studies.vwap || v[2] < v[0] || v[1] < 0 || v[1] > 2 ||
+            v[1] != std::floor(v[1])) {
+          return false;
+        }
+        studies.vwap =
+            internal::AnchoredVwap{v[0], v[2], static_cast<int>(v[1]), color,
+                                   static_cast<float>(v[6])};
+        continue;
+      }
+      if (v[7] == 7) {
+        if (studies.profile || (v[2] != 0 && v[2] <= v[0]) ||
+            (v[2] == 0 && v[0] != 0) || v[1] < 1 || v[1] > 256 ||
+            v[1] != std::floor(v[1]) || v[3] <= 0 || v[3] > 100 || v[8] < 0 ||
+            v[8] > 0xffffff || v[8] != std::floor(v[8])) {
+          return false;
+        }
+        const auto poc = static_cast<unsigned>(v[8]);
+        studies.profile = internal::VolumeProfile{
+            v[0],
+            v[2],
+            static_cast<size_t>(v[1]),
+            v[3],
+            color,
+            {static_cast<float>(poc >> 16) / 255,
+             static_cast<float>((poc >> 8) & 255) / 255,
+             static_cast<float>(poc & 255) / 255, color.a}};
+        continue;
+      }
+      // Preserve the original nine-number stride. Bit zero remains handles.
+      if (v[8] < 0 || v[8] >= 17179869184.0 || std::floor(v[8]) != v[8]) {
+        return false;
+      }
+      const auto flags = static_cast<std::uint64_t>(v[8]);
+      drawings->push_back({v[0], v[1], v[2], v[3], color,
+                           static_cast<float>(v[6]), static_cast<int>(v[7]),
+                           (flags & 1) != 0, static_cast<int>(flags >> 3),
+                           (flags & 2) != 0, (flags & 4) != 0});
+    }
+  }
+  MutationScope mutation(*this);
+  if (!drawings && !drawings_) {
+    return false;
+  }
+  mutation.ContentChanged();
+  if (snapshot_storage_.studies) {
+    const auto& old = studies_.vwap;
+    const auto& next = studies.vwap;
+    if (!old || !next || old->from != next->from || old->to != next->to ||
+        old->source != next->source) {
+      snapshot_storage_.studies->columns.samples.clear();
+      snapshot_storage_.studies->points.clear();
+      snapshot_storage_.studies->processed = 0;
+    }
+    if (!studies.profile) {
+      snapshot_storage_.studies->rows.clear();
+    }
+    if (!studies.profile && !next) {
+      snapshot_storage_.studies.reset();
+    }
+  }
+  studies_ = studies;
+  drawing_drag_.reset();
+  drawings_ = std::move(drawings);
+  return true;
+}
+
+bool ChartEngine::SetMarkerAnchors(const double* values, size_t count,
+                                   size_t stride) {
+  if ((stride != 2 && stride != 3 && stride != 9) || count % stride != 0 ||
+      (count != 0 && values == nullptr)) {
+    return false;
+  }
+  constexpr int kMaxStackSteps = 10;
+  constexpr int kMaxLayout = 5;
+  const int max_flags = kMaxLayout + (stride == 9 ? kMaxStackSteps * 8 : 0);
+  std::shared_ptr<MarkerSet> markers;
+  if (count > 0) {
+    markers = std::make_shared<MarkerSet>();
+    auto& anchors = markers->anchors;
+    anchors.reserve(count / stride);
+    for (size_t i = 0; i < count; i += stride) {
+      const double flags = values[i + 1];
+      const double scale = stride >= 3 ? values[i + 2] : 1;
+      if (!std::isfinite(values[i]) || values[i] < 0 ||
+          (i > 0 && (values[i] < values[i - stride] ||
+                     (stride != 9 && values[i] == values[i - stride]))) ||
+          !(flags >= 0 && flags <= max_flags && std::floor(flags) == flags) ||
+          !(scale >= 0.75 && scale <= 4)) {
+        return false;
+      }
+      // Preserve the low three layout bits and the nine-double anchor ABI.
+      // Each extra step extends the stack by 12 pt/dp, not the icon diameter.
+      const int layout = static_cast<int>(flags) & 7;
+      const int steps = static_cast<int>(flags) >> 3;
+      if (layout > kMaxLayout || (steps != 0 && layout < 2)) {
+        return false;
+      }
+      const float half_stack = 21.0f + 6.0f * static_cast<float>(steps);
+      const float factor = static_cast<float>(scale);
+      anchors.push_back({values[i], (layout & 1) != 0,
+                         ((layout & 2) ? half_stack : 11.0f) * factor,
+                         ((layout & 4) ? half_stack : 11.0f) * factor});
+      auto& anchor = anchors.back();
+      anchor.group = i / stride;
+      if (stride == 9) {
+        const double group = values[i + 3];
+        const double rgb = values[i + 7];
+        const double kind = values[i + 8];
+        const bool same = i && values[i] == values[i - stride];
+        const double expected = i ? values[i - stride + 3] + (same ? 0 : 1) : 0;
+        if (group != expected || !std::isfinite(values[i + 4]) ||
+            !std::isfinite(values[i + 5]) || values[i + 5] < anchor.timestamp ||
+            !std::isfinite(values[i + 6]) || !(rgb >= 0 && rgb <= 0xffffff) ||
+            !(kind == 0 || kind == 1 || kind == 2)) {
+          return false;
+        }
+        anchor.group = static_cast<size_t>(group);
+        anchor.priority = values[i + 4];
+        anchor.time = values[i + 5];
+        anchor.price = values[i + 6];
+        const auto bits = static_cast<unsigned>(rgb);
+        anchor.color = {static_cast<float>(bits >> 16) / 255,
+                        static_cast<float>((bits >> 8) & 255) / 255,
+                        static_cast<float>(bits & 255) / 255, 1};
+        anchor.kind = static_cast<int>(kind);
+      }
+      const auto& first = anchors.front();
+      if (anchor.kind != 0 || anchor.group != i / stride ||
+          anchor.half_width != first.half_width ||
+          anchor.half_height != first.half_height ||
+          anchor.priority != first.priority) {
+        markers->uniform_badges = false;
+      }
+    }
+  }
+  MutationScope mutation(*this);
+  if (!markers && !marker_anchors_) {
+    return false;
+  }
+  mutation.ContentChanged();
+  marker_anchors_ = std::move(markers);
+  return true;
+}
+
 bool ChartEngine::SetPriceLine(const PriceLine& price_line) {
   if (price_line.id.empty() || price_line.label.empty() ||
       !std::isfinite(price_line.price)) {
@@ -119,12 +288,43 @@ bool ChartEngine::SetPriceLine(const PriceLine& price_line) {
       return false;
     }
     mutation.ContentChanged();
+    const int stroke = found->stroke;
     *found = price_line;
+    found->stroke = stroke;
   } else {
     mutation.ContentChanged();
     price_lines_.push_back(price_line);
   }
   return true;
+}
+
+bool ChartEngine::SetLevelStyle(const std::string& id, int stroke) {
+  MutationScope mutation(*this);
+  for (auto& line : price_lines_) {
+    if (line.id == id && line.stroke != stroke && stroke >= -1 && stroke <= 2) {
+      mutation.ContentChanged();
+      line.stroke = stroke;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool ChartEngine::PreviewLevel(const std::string& id, double expected,
+                               double proposed, bool active) {
+  MutationScope mutation(*this);
+  for (auto& line : price_lines_) {
+    if (line.id == id && line.price == expected && std::isfinite(proposed)) {
+      const std::optional<double> next =
+          active ? std::optional<double>(proposed) : std::nullopt;
+      if (line.preview != next) {
+        mutation.ContentChanged();
+        line.preview = next;
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 bool ChartEngine::RemovePriceLine(const std::string& price_line_id) {
@@ -187,12 +387,17 @@ std::vector<Candle> ChartEngine::Candles() const {
 
 std::shared_ptr<const RenderSnapshot> ChartEngine::Snapshot() {
   std::lock_guard<std::mutex> lock(mutex_);
+  return SnapshotLocked();
+}
+
+std::shared_ptr<const RenderSnapshot> ChartEngine::SnapshotLocked() {
   if (!dirty_ && snapshot_) {
     return snapshot_;
   }
   internal::SnapshotBuildInput input{config_, candles_, panes_,
                                      additional_series_, price_lines_};
   PopulateSnapshotInputLocked(input);
+  input.study_cache = snapshot_storage_.StudyStorage(studies_);
   snapshot_ = internal::BuildRenderSnapshot(input);
   dirty_ = false;
   return snapshot_;
@@ -205,11 +410,22 @@ void ChartEngine::PopulateSnapshotInputLocked(
   input.visible_x_min = visible_x_min_;
   input.visible_x_max = visible_x_max_;
   input.horizontal_scale_base_span = horizontal_scale_base_span_;
+  input.manual_center = manual_center_;
+  input.manual_span = manual_span_;
   input.y_range_multiplier = y_range_multiplier_;
   input.viewport_initialized = viewport_initialized_;
   input.crosshair_active = crosshair_active_;
   input.crosshair_touch_x = crosshair_touch_x_;
   input.crosshair_touch_y = crosshair_touch_y_;
+  input.crosshair_bar = crosshair_bar_;
+  input.crosshair_time = crosshair_time_;
+  input.crosshair_execution = crosshair_execution_;
+  input.drawings = drawings_;
+  if (drawing_drag_) {
+    input.drawing_edit = drawing_drag_->edit;
+  }
+  input.studies = studies_;
+  input.marker_anchors = marker_anchors_;
   input.revision = revision_;
   input.content_revision = content_revision_;
   input.previous = snapshot_;
@@ -280,6 +496,7 @@ void ChartEngine::PrepareSnapshot() {
   internal::SnapshotBuildInput input{config, storage.candles, panes,
                                      storage.series, lines};
   PopulateSnapshotInputLocked(input);
+  input.study_cache = storage.StudyStorage(studies_);
   lock.unlock();
   auto result = internal::BuildRenderSnapshot(input);
   PublishPreparedSnapshot(std::move(result), std::move(storage));

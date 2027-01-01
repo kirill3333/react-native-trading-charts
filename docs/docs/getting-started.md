@@ -4,29 +4,23 @@ description: 'Install the native library and draw your first chart with sample c
 
 # Installation & first chart
 
-This guide takes you from installing the package to a chart with visible candles. You will add the native dependency, rebuild the app and render a React component with sample history. You can connect your own feed after that first chart works.
-
-The example uses a fixed height and a stable chart ID. Both matter: the view needs space to draw, and data commands use the ID to find the correct chart.
-
 ## Requirements
 
-Use React Native 0.80 or newer with New Architecture / Fabric enabled. The library targets iOS 15.1+ and Android API 24+. Its iOS code requires Xcode 15+ and Swift 5.9+. Your app's React Native version may require newer OS or toolchain versions; follow the stricter requirement.
+Use React Native 0.80+ with the New Architecture enabled. Check [platform requirements](/docs/platforms) for the minimum OS and build tools.
 
 ## Install
 
-Install with your project's package manager:
+Run one of these commands from your app directory.
 
 ```sh
 npm install react-native-trading-charts
 ```
 
-Or, with Yarn:
-
 ```sh
 yarn add react-native-trading-charts
 ```
 
-For iOS, install the CocoaPods dependencies from your app's directory:
+On iOS, install the pods.
 
 ```sh
 cd ios
@@ -48,13 +42,13 @@ For Expo, use a development build that includes this library. Expo Go does not c
   <img src="/assets/candles.webp" alt="A chart rendered in the iOS example app." width="240">
 </figure>
 
-Copy this component into a native screen. It creates sample candles and loads them into a chart with a fixed height. Replace the sample data with your feed once it renders.
+This component loads 80 one-minute candles. Give the chart a nonzero height and keep its ID stable while mounted.
 
 <<< ../examples/first-chart.tsx
 
 ## Connect data and commands
 
-`chartId` routes commands to the matching view. Keep it stable while mounted and unique across simultaneous charts. Writes sent before mount enter a bounded replay queue; reads require a mounted chart.
+`chartId` routes commands to the matching view. Keep it stable while mounted and unique across simultaneous charts. The native registry queues commands that return `void` before mount. Promise methods, including [time navigation](/docs/api/commands#navigation), require a mounted view.
 
 Load the initial candles with `setHistory`. Then use `updateCandle` for candle updates or `updateTrades` for raw trades. [Data & streaming](/docs/data) explains how to choose between them and load older history.
 

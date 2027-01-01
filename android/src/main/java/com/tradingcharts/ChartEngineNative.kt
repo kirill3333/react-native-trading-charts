@@ -145,6 +145,7 @@ internal data class ChartSnapshot(
     val crosshairVisible: Boolean,
     val crosshairX: Float,
     val crosshairY: Float,
+    val crosshairTime: Double,
     val crosshairPrice: Double,
     val selectedCandle: DoubleArray,
     val selectedChange: Double,
@@ -207,7 +208,8 @@ private object SnapshotMetaIndex {
   const val LINE_ENDPOINT_X = 54
   const val LINE_ENDPOINT_Y = 55
   const val LINE_ENDPOINT_BELOW_BASE = 56
-  const val SIZE = 57
+  const val CROSSHAIR_TIME = 57
+  const val SIZE = 58
 }
 
 private fun DoubleArray.rgba(start: Int) = FloatArray(4) { this[start + it].toFloat() }
@@ -337,6 +339,17 @@ internal object ChartEngineNative {
       color: Int,
   ): Boolean
 
+  @JvmStatic
+  external fun nativePreviewLevel(
+      handle: Long,
+      id: String,
+      expected: Double,
+      price: Double,
+      active: Boolean,
+  ): Boolean
+
+  @JvmStatic external fun nativeSetLevelStyle(handle: Long, id: String, stroke: Int): Boolean
+
   @JvmStatic external fun nativeRemovePriceLine(handle: Long, priceLineId: String): Boolean
 
   @JvmStatic external fun nativeClearPriceLines(handle: Long): Boolean
@@ -344,6 +357,19 @@ internal object ChartEngineNative {
   @JvmStatic private external fun nativePriceLinePrices(handle: Long): DoubleArray
 
   @JvmStatic private external fun nativePriceLineStrings(handle: Long): Array<String>
+
+  @JvmStatic external fun nativePlotValueAt(handle: Long, x: Float, y: Float): DoubleArray
+
+  @JvmStatic
+  @Suppress("LongParameterList")
+  external fun nativeNavigate(
+      handle: Long,
+      action: String,
+      first: Double,
+      second: Double,
+      snap: String,
+      align: String,
+  ): DoubleArray
 
   @JvmStatic private external fun nativeYAxisValueAt(handle: Long, y: Float): DoubleArray
 
@@ -375,6 +401,8 @@ internal object ChartEngineNative {
 
   @JvmStatic external fun nativeClear(handle: Long)
 
+  @JvmStatic external fun nativePanY(handle: Long, delta: Float, reset: Boolean): Boolean
+
   @JvmStatic external fun nativePan(handle: Long, delta: Float): Boolean
 
   @JvmStatic external fun nativeZoom(handle: Long, scale: Double, focusX: Float): Boolean
@@ -394,6 +422,20 @@ internal object ChartEngineNative {
   @JvmStatic external fun nativeShouldPrepareSnapshot(handle: Long): Boolean
 
   @JvmStatic external fun nativePrepareSnapshot(handle: Long)
+
+  @JvmStatic external fun nativeSelectDrawing(handle: Long, x: Float, y: Float): Int
+
+  @JvmStatic external fun nativeBeginDrawingDrag(handle: Long, x: Float, y: Float): Boolean
+
+  @JvmStatic external fun nativeMoveDrawing(handle: Long, x: Float, y: Float): Boolean
+
+  @JvmStatic external fun nativeEndDrawingDrag(handle: Long, commit: Boolean): DoubleArray?
+
+  @JvmStatic external fun nativeSetDrawings(handle: Long, values: DoubleArray): Boolean
+
+  @JvmStatic external fun nativeSetMarkerAnchors(handle: Long, values: DoubleArray): Boolean
+
+  @JvmStatic external fun nativeCopyMarkers(handle: Long, output: DoubleArray): Int
 
   @JvmStatic private external fun nativeAcquireSnapshot(handle: Long): Long
 
@@ -501,6 +543,7 @@ internal object ChartEngineNative {
       config: ChartConfig,
       previous: ChartSnapshot?,
       contentBuffers: ContentVertexBufferPool,
+      markers: ChartMarkerOverlay? = null,
   ): ChartFrame? {
     val snapshot = nativeAcquireSnapshot(handle)
     check(snapshot != 0L) { "Unable to acquire chart snapshot" }
@@ -510,10 +553,19 @@ internal object ChartEngineNative {
       if (previous == null || previous.contentRevision != contentRevision) {
         contentVertices =
             copyContentVertices(snapshot, contentRevision, contentBuffers) ?: return null
+        markers?.update(snapshot, contentVertices)
       }
       val frame =
           ChartFrame(
-              snapshot = buildSnapshot(snapshot, contentRevision, config),
+              snapshot =
+                  buildSnapshot(
+                      snapshot,
+                      contentRevision,
+                      config,
+                      previous?.takeIf {
+                        it.contentRevision == contentRevision && it.config === config
+                      },
+                  ),
               contentVertices = contentVertices,
           )
       contentVertices = null
@@ -547,6 +599,7 @@ internal object ChartEngineNative {
       snapshot: Long,
       contentRevision: Long,
       config: ChartConfig,
+      content: ChartSnapshot?,
   ): ChartSnapshot {
     val meta = nativeSnapshotMeta(snapshot)
     check(meta.size == SnapshotMetaIndex.SIZE) {
@@ -566,7 +619,7 @@ internal object ChartEngineNative {
         AxisTick(payload.values[offset], payload.values[offset + 1].toFloat())
       }
     }
-    val panes = snapshotPanes(snapshot, config, ::ticks)
+    val panes = content?.panes ?: snapshotPanes(snapshot, config, ::ticks)
     val overlay =
         if (meta[SnapshotMetaIndex.CROSSHAIR_VISIBLE] != 0.0) nativeSnapshotOverlay(snapshot)
         else EMPTY_OVERLAY
@@ -598,10 +651,10 @@ internal object ChartEngineNative {
         yAxisScale = meta[SnapshotMetaIndex.Y_AXIS_SCALE],
         overlayVertices = overlayVertices,
         crosshairInstances = instances,
-        xTicks = ticks(nativeSnapshotXTicks(snapshot)),
+        xTicks = content?.xTicks ?: ticks(nativeSnapshotXTicks(snapshot)),
         panes = panes,
         indicatorLegends = snapshotIndicatorLegends(snapshot),
-        priceLines = snapshotPriceLines(snapshot),
+        priceLines = content?.priceLines ?: snapshotPriceLines(snapshot),
         activePaneIndex = nativeSnapshotActivePane(snapshot),
         currentPriceVisible = meta[SnapshotMetaIndex.CURRENT_PRICE_VISIBLE] != 0.0,
         currentPrice = meta[SnapshotMetaIndex.CURRENT_PRICE],
@@ -610,13 +663,17 @@ internal object ChartEngineNative {
         lineEndpointY = meta[SnapshotMetaIndex.LINE_ENDPOINT_Y].toFloat(),
         lineEndpointBelowBase = meta[SnapshotMetaIndex.LINE_ENDPOINT_BELOW_BASE] != 0.0,
         currentPriceY = meta[SnapshotMetaIndex.CURRENT_PRICE_Y].toFloat(),
-        currentPriceColor = meta.rgba(SnapshotMetaIndex.CURRENT_PRICE_COLOR_R),
-        currentPriceLabelColor = meta.rgba(SnapshotMetaIndex.CURRENT_PRICE_LABEL_COLOR_R),
-        visibleMaximum = meta.visibleMaximum(),
-        visibleMinimum = meta.visibleMinimum(),
+        currentPriceColor =
+            content?.currentPriceColor ?: meta.rgba(SnapshotMetaIndex.CURRENT_PRICE_COLOR_R),
+        currentPriceLabelColor =
+            content?.currentPriceLabelColor
+                ?: meta.rgba(SnapshotMetaIndex.CURRENT_PRICE_LABEL_COLOR_R),
+        visibleMaximum = content?.visibleMaximum ?: meta.visibleMaximum(),
+        visibleMinimum = content?.visibleMinimum ?: meta.visibleMinimum(),
         crosshairVisible = meta[SnapshotMetaIndex.CROSSHAIR_VISIBLE] != 0.0,
         crosshairX = meta[SnapshotMetaIndex.CROSSHAIR_X].toFloat(),
         crosshairY = meta[SnapshotMetaIndex.CROSSHAIR_Y].toFloat(),
+        crosshairTime = meta[SnapshotMetaIndex.CROSSHAIR_TIME],
         crosshairPrice = meta[SnapshotMetaIndex.CROSSHAIR_PRICE],
         selectedCandle =
             meta.copyOfRange(

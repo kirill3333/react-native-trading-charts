@@ -12,6 +12,7 @@
 #include <limits>
 #include <vector>
 
+#include "cpp/internal/pane_layout.h"
 #include "cpp/internal/trading_time.h"
 #include "cpp/internal/triangle_geometry.h"
 
@@ -248,6 +249,10 @@ Vector2 Normal(Vector2 direction) { return Vector2{-direction.y, direction.x}; }
 float BaselineY(const SeriesGeometryInput& input) {
   const double price = BaselinePrice(input.config.baseline, input.visible_y_min,
                                      input.visible_y_max);
+  if (input.plot.logarithmic) {
+    return ProjectValueY(input.plot, price, input.visible_y_min,
+                         input.visible_y_max);
+  }
   const double projected = static_cast<double>(input.plot.bottom) -
                            (price - input.visible_y_min) /
                                (input.visible_y_max - input.visible_y_min) *
@@ -394,13 +399,18 @@ class LineStrokeBuilder {
       return;
     }
     if (SamePosition(second_, point)) {
+      if (!first_segment_) {
+        incoming_ = Direction(first_, point);
+      }
       second_ = point;
       return;
     }
-    const Vector2 incoming = Direction(first_, second_);
+    const Vector2 incoming =
+        first_segment_ ? Direction(first_, second_) : incoming_;
     const Vector2 outgoing = Direction(second_, point);
     EmitSegment(first_, second_, incoming, first_segment_, false);
     EmitJoin(second_, incoming, outgoing);
+    incoming_ = outgoing;
     first_segment_ = false;
     first_ = second_;
     second_ = point;
@@ -408,7 +418,8 @@ class LineStrokeBuilder {
 
   void Finish() {
     if (has_first_ && has_second_) {
-      const Vector2 direction = Direction(first_, second_);
+      const Vector2 direction =
+          first_segment_ ? Direction(first_, second_) : incoming_;
       EmitSegment(first_, second_, direction, first_segment_, true);
     }
     has_first_ = false;
@@ -598,6 +609,7 @@ class LineStrokeBuilder {
   std::vector<float>& vertices_;
   float half_width_ = 1.0f;
   float fringe_ = 1.0f;
+  Vector2 incoming_;
   LinePoint first_;
   LinePoint second_;
   bool has_first_ = false;
@@ -794,10 +806,8 @@ float ProjectX(const SeriesGeometryInput& input, double value) {
 }
 
 float ProjectY(const SeriesGeometryInput& input, double value) {
-  return input.plot.bottom -
-         static_cast<float>((value - input.visible_y_min) /
-                            (input.visible_y_max - input.visible_y_min)) *
-             input.plot.Height();
+  return ProjectValueY(input.plot, value, input.visible_y_min,
+                       input.visible_y_max);
 }
 
 template <bool sar = false, typename Callback>
@@ -1522,6 +1532,63 @@ void VisitSarMarkers(const SeriesGeometryInput& input, const SeriesData& series,
 }
 
 }  // namespace
+
+void AppendVwapStroke(const SeriesGeometryInput& input, const VwapPoint* points,
+                      size_t count, GeometryBuffer& output, bool analytic,
+                      VwapColumns& columns) {
+  const size_t start = output.data.size();
+  LineStrokeBuilder stroke(input, output.data, analytic);
+  const auto project = [&](size_t i) {
+    const auto index = points[i].index;
+    return ProjectX(input, input.config.logical_spacing
+                               ? static_cast<double>(index)
+                               : input.candles[index].timestamp);
+  };
+  const auto emit = [&](size_t i, float x) {
+    const auto& sample = points[i];
+    stroke.AddPoint(
+        {0, sample.mean, sample.index, x, ProjectY(input, sample.mean)});
+  };
+  if (count <= ColumnSampleLimit(input.plot.Width())) {
+    for (size_t i = 0; i < count; ++i) {
+      emit(i, project(i));
+    }
+  } else {
+    // Column extrema depend on price order, not Y scale. Keep relative
+    // indices, never pointers into the growing cumulative series.
+    auto& samples = columns.samples;
+    if (samples.empty() || columns.from != input.visible_x_min ||
+        columns.to != input.visible_x_max || columns.left != input.plot.left ||
+        columns.right != input.plot.right ||
+        columns.logical != input.config.logical_spacing ||
+        columns.first != points[0].index ||
+        columns.last != points[count - 1].index) {
+      samples.clear();
+      PixelColumn<VwapColumns::Sample> column;
+      const auto save = [&](VwapColumns::Sample sample) {
+        samples.push_back(sample);
+        emit(sample.index, sample.x);
+      };
+      for (size_t i = 0; i < count; ++i) {
+        column.Add({i, project(i)}, points[i].mean, points[i].mean, save);
+      }
+      column.Flush(save);
+      columns.from = input.visible_x_min;
+      columns.to = input.visible_x_max;
+      columns.left = input.plot.left;
+      columns.right = input.plot.right;
+      columns.logical = input.config.logical_spacing;
+      columns.first = points[0].index;
+      columns.last = points[count - 1].index;
+    } else {
+      for (const auto& sample : samples) {
+        emit(sample.index, sample.x);
+      }
+    }
+  }
+  stroke.Finish();
+  CommitStroke(input, analytic ? &output : nullptr, start);
+}
 
 size_t ColumnSampleLimit(float width) {
   const size_t columns =

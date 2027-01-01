@@ -8,6 +8,11 @@ import os
 @objc(TCChartHostView)
 public final class ChartHostView: UIView {
 #if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS
+  @objc public var diagnosticsPipelines: [String: Any] {
+    let pipelines = renderer.pipelines
+    return ["shaderSource": pipelines.origin, "libraryMs": pipelines.loadMilliseconds,
+            "pipelines": pipelines.count, "pipelineMs": pipelines.compileMilliseconds]
+  }
   @objc public var diagnosticsChartId: String? {
     didSet { renderer.diagnosticsChartId = diagnosticsChartId }
   }
@@ -17,33 +22,39 @@ public final class ChartHostView: UIView {
   private let engine: ChartEngineClient
   private let metalView: MTKView
   private let renderer: ChartMetalRenderer
+  private var markers: ChartMarkerOverlay? {
+    didSet { renderer.markers = markers }
+  }
   private let pulseDot = ChartPulseDot()
   private let scheduler = ChartFrameScheduler()
   private let momentum = ChartMomentumController()
   private let realTimeScroll = ChartRealTimeScrollController()
   private let events = ChartEventCoordinator()
   private var interaction: ChartInteractionController!
-  private var configuration: ResolvedChartConfiguration?
+  private var chartBackground = NativeColor()
+  private var configuration: ResolvedChartConfiguration? {
+    didSet { chartBackground = configuration?.native.background ?? NativeColor() }
+  }
   private var lastDrawnRevision: UInt64 = 0
   private var forceNextDraw = true
 
   public override init(frame: CGRect) {
     let metalView = MTKView(frame: frame, device: MTLCreateSystemDefaultDevice())
+    metalView.colorPixelFormat = .bgra8Unorm
     self.metalView = metalView
     let renderer = ChartMetalRenderer(view: metalView)
     self.renderer = renderer
     engine = ChartEngineClient(
-      rings: renderer.supportsRings, paletteRects: renderer.supportsPaletteRects,
-      candles: renderer.supportsCandles, strokes: renderer.supportsStrokes,
-      sdfCandles: renderer.supportsSdfCandles, fillSpans: renderer.supportsFillSpans,
-      crosshairInstances: renderer.supportsCrosshairInstances
+      rings: renderer.pipelines.supports(.ring), paletteRects: renderer.pipelines.supports(.rect),
+      candles: renderer.pipelines.supports(.candle), strokes: renderer.pipelines.supports(.stroke),
+      sdfCandles: renderer.pipelines.supports(.sdfCandle), fillSpans: renderer.pipelines.supports(.fill),
+      crosshairInstances: renderer.pipelines.supports(.crosshair)
     )
     super.init(frame: frame)
 
-    metalView.colorPixelFormat = .bgra8Unorm
     metalView.framebufferOnly = true
     metalView.isPaused = true
-    metalView.enableSetNeedsDisplay = true
+    metalView.enableSetNeedsDisplay = false
     metalView.delegate = renderer
     addSubview(metalView)
     layer.addSublayer(pulseDot.clip)
@@ -53,9 +64,19 @@ public final class ChartHostView: UIView {
     }
     renderer.onDrawableResize = { [weak self] in self?.setNeedsLayout() }
     renderer.onNeedsFrame = { [weak self] in self?.requestFrame() }
+    renderer.onInstancingFailure = { [weak self] in
+      self?.engine.disableInstancing()
+      self?.requestFrame()
+    }
+    renderer.onCommandFailure = { [weak self] in
+      self?.forceNextDraw = true
+      self?.requestFrame()
+    }
     renderer.onDidCommit = { [weak self] frame in
       guard let self else { return }
       if !self.isHidden { self.pulseDot.apply(frame) }
+      self.markers?.didCommit(frame)
+      self.interaction.levels.hits = self.renderer.textRenderer?.levelHits ?? []
       self.lastDrawnRevision = frame.revision
       self.forceNextDraw = false
     }
@@ -77,6 +98,17 @@ public final class ChartHostView: UIView {
         )
       }
     )
+    interaction.onDrawing = { [weak self] edit in
+      guard let self else { return }
+      self.delegate?.chartHostView(
+        self, drawingId: edit.id, part: edit.part, time: edit.time, value: edit.value,
+        deltaTime: edit.dt, deltaValue: edit.dv, factor: edit.factor
+      )
+    }
+    interaction.levels.onAction = { [weak self] hit, price, dragged in
+      guard let self else { return }
+      self.delegate?.chartHostView(self, levelId: hit.id, price: hit.price, proposedPrice: price, dragged: dragged)
+    }
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(applicationDidBecomeActive),
@@ -154,7 +186,7 @@ public final class ChartHostView: UIView {
     events.priceScaleChanges.clear()
     configuration = next
     pulseDot.configure(next)
-    renderer.textRenderer?.configure(next)
+    renderer.configure(next)
     interaction.apply(config: next.native, panesResizable: next.panesResizable)
 
     requestFrame()
@@ -243,14 +275,84 @@ public final class ChartHostView: UIView {
     if engine.setPaneHeight(paneId, weight: weight) { requestFrame() }
   }
 
+  @objc(applyMarkersJson:)
+  public func applyMarkersJson(_ json: String) {
+    let next = ChartMarkerOverlay.decode(json)
+    guard next != nil || markers != nil else { return }
+    guard engine.setMarkerAnchors(next?.anchors ?? []) else { return }
+    markers = next
+    requestFrame()
+  }
+
+  @objc(suppressSelectionEvents:priceScaleEvents:)
+  public func suppressSelectionEvents(_ selection: Bool, priceScaleEvents: Bool) {
+    events.suppressSelection = selection
+    events.suppressPriceScale = priceScaleEvents
+  }
+
+#if CHART_VISUAL_TESTS
+  var testLevels: ChartLevelInteraction { interaction.levels }
+#endif
+
+  @objc(setMarkerPressEnabled:)
+  public func setMarkerPressEnabled(_ enabled: Bool) {
+    guard enabled else {
+      interaction.onMarkerTap = nil
+      return
+    }
+    interaction.onMarkerTap = { [weak self] point in
+      guard let self, let hit = self.markers?.hit(point) else { return false }
+      self.delegate?.chartHostView(self, markerTime: hit.timestamp, idsJson: hit.idsJson)
+      return true
+    }
+  }
+
+  @objc(setPlotPressEnabled:)
+  public func setPlotPressEnabled(_ enabled: Bool) {
+    guard enabled else {
+      interaction.onPlotPress = nil
+      return
+    }
+    interaction.onPlotPress = { [weak self] point, hit in
+      guard let self else { return }
+      self.delegate?.chartHostView(
+        self, plotPressX: point.x, y: point.y, value: hit.value,
+        timestamp: hit.timestamp, barTimestamp: hit.barTimestamp,
+        paneId: hit.paneId, priceScaleId: hit.priceScaleId
+      )
+    }
+  }
+
+  @objc(navigate:first:second:snap:align:)
+  public func navigate(_ action: String, first: Double, second: Double, snap: String, align: String) -> [NSNumber] {
+    let revision = engine.revision
+    let result = engine.navigate(action, first: first, second: second, snap: snap, align: align)
+    if action != "getVisibleTimeRange", result[0].intValue == 0 {
+      realTimeScroll.stop()
+      interaction.cancelInteraction()
+      interaction.resetCrosshair(pinned: action == "setCrosshair")
+      events.pendingHorizontalScale = false
+      if engine.revision != revision { requestFrame() }
+    }
+    return result
+  }
+
   @objc(setYAxisPressEnabled:)
   public func setYAxisPressEnabled(_ enabled: Bool) {
     interaction.setYAxisPressEnabled(enabled)
   }
 
+  @objc public func applyDrawingsJson(_ json: String) {
+    let data = (try? JSONDecoder().decode([Double].self, from: Data(json.utf8))) ?? []
+    if engine.setDrawings(data) { requestFrame() }
+  }
+
+  @objc public func applyPriceLineRulesJson(_ json: String) { interaction.levels.configure(json) }
+
   @objc(setPriceLine:price:label:color:)
   public func setPriceLine(_ id: String, price: Double, label: String, color: String) {
     if engine.setPriceLine(id: id, price: price, label: label, colorHex: color) {
+      interaction.levels.refresh(id)
       requestFrame()
     }
   }
@@ -306,7 +408,7 @@ public final class ChartHostView: UIView {
     interaction.cancelInteraction()
     interaction.resetCrosshair()
     engine.clear()
-    events.reset()
+    events.clearData()
     requestFrame()
   }
 
@@ -319,7 +421,12 @@ public final class ChartHostView: UIView {
     interaction.resetCrosshair()
     interaction.apply(config: NativeChartConfig(), panesResizable: false)
     interaction.setYAxisPressEnabled(false)
+    interaction.onPlotPress = nil
+    interaction.levels.configure("")
+    interaction.levels.hits = []
     engine.resetForReuse()
+    interaction.onMarkerTap = nil
+    markers = nil
     pulseDot.hide()
     configuration = nil
     events.reset()
@@ -329,7 +436,7 @@ public final class ChartHostView: UIView {
     // Replace retained presentation state without disturbing in-flight readers.
     let frame = engine.snapshot()
     renderer.submit(frame, background: NativeColor())
-    renderer.textRenderer?.configure(nil)
+    renderer.configure(nil)
   }
 
   @objc public func candleData() -> [NSNumber] {
@@ -348,6 +455,7 @@ public final class ChartHostView: UIView {
 
   private func renderFrame(_ displayLink: CADisplayLink) {
     guard window != nil, UIApplication.shared.applicationState == .active else { return }
+    if forceNextDraw { layoutIfNeeded() }
     let frameId = OSSignpostID(log: ChartPerformance.log)
     os_signpost(
       .begin,
@@ -378,10 +486,11 @@ public final class ChartHostView: UIView {
       frame.revision,
       (frame.triangleFloatCount + frame.overlayVertexCount) / 6
     )
-    renderer.submit(frame, background: configuration?.native.background ?? NativeColor())
-    if forceNextDraw || frame.revision != lastDrawnRevision {
+    renderer.submit(frame, background: chartBackground)
+    if forceNextDraw || frame.revision != lastDrawnRevision, renderer.isReady(frame) {
       metalView.draw()
     }
+    interaction.selectionChanged(frame)
     events.emit(frame: frame, host: self, delegate: delegate)
     if momentum.isActive || realTimeScroll.isActive { requestFrame() }
     os_signpost(

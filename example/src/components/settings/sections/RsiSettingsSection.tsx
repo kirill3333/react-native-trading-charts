@@ -1,3 +1,4 @@
+import { NumberSetting } from '../NumberSetting';
 import { useChartSettingsStore } from '../../../stores/chartSettingsStore';
 import { useAppTheme } from '../../../themeContext';
 import { HexColorSetting } from '../HexColorSetting';
@@ -14,6 +15,13 @@ export function RsiSettingsSection() {
   return (
     <SettingsSection title="RSI">
       <LegendSetting indicator="rsi" />
+      <NumberSetting
+        label="RSI period"
+        description="Number of candles used to measure momentum"
+        integer
+        value={settings.rsiPeriod}
+        onValueChange={(rsiPeriod) => updateSettings({ rsiPeriod })}
+      />
       <SettingSegments
         label="Line width"
         onValueChange={(rsiLineWidth) => updateSettings({ rsiLineWidth })}

@@ -11,6 +11,7 @@
 		0A22C0023C10000100000001 /* PerformanceThreadReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A22C0013C10000100000001 /* PerformanceThreadReader.swift */; };
 		0A22C0023C10000100000002 /* ExamplePerformanceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A22C0013C10000100000002 /* ExamplePerformanceService.swift */; };
 		0A22C0023C10000100000003 /* ExamplePerformanceModule.mm in Sources */ = {isa = PBXBuildFile; fileRef = 0A22C0013C10000100000003 /* ExamplePerformanceModule.mm */; };
+		0A22C0023C10000100000004 /* ChartMetalBenchmark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A22C0013C10000100000004 /* ChartMetalBenchmark.swift */; };
 		0C80B921A6F3F58F76C31292 /* libPods-TradingChartsExample.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 5DCACB8F33CDC322A6C60F78 /* libPods-TradingChartsExample.a */; };
 		13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB51A68108700A75B9A /* Images.xcassets */; };
 		2C69C436D570357B93ABA5B4 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */; };
@@ -27,6 +28,7 @@
 		0A22C0013C10000100000001 /* PerformanceThreadReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PerformanceThreadReader.swift; path = TradingChartsExample/Performance/PerformanceThreadReader.swift; sourceTree = "<group>"; };
 		0A22C0013C10000100000002 /* ExamplePerformanceService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ExamplePerformanceService.swift; path = TradingChartsExample/Performance/ExamplePerformanceService.swift; sourceTree = "<group>"; };
 		0A22C0013C10000100000003 /* ExamplePerformanceModule.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = ExamplePerformanceModule.mm; path = TradingChartsExample/Performance/ExamplePerformanceModule.mm; sourceTree = "<group>"; };
+		0A22C0013C10000100000004 /* ChartMetalBenchmark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChartMetalBenchmark.swift; path = TradingChartsExample/Performance/ChartMetalBenchmark.swift; sourceTree = "<group>"; };
 		13B07F961A680F5B00A75B9A /* TradingChartsExample.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TradingChartsExample.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		13B07FB51A68108700A75B9A /* Images.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Images.xcassets; path = TradingChartsExample/Images.xcassets; sourceTree = "<group>"; };
 		13B07FB61A68108700A75B9A /* Info.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = Info.plist; path = TradingChartsExample/Info.plist; sourceTree = "<group>"; };
@@ -70,6 +72,7 @@
 				0A22C0013C10000100000001 /* PerformanceThreadReader.swift */,
 				0A22C0013C10000100000002 /* ExamplePerformanceService.swift */,
 				0A22C0013C10000100000003 /* ExamplePerformanceModule.mm */,
+				0A22C0013C10000100000004 /* ChartMetalBenchmark.swift */,
 				761780EC2CA45674006654EE /* AppDelegate.swift */,
 				13B07FB61A68108700A75B9A /* Info.plist */,
 				81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */,
@@ -279,6 +282,7 @@
 				0A22C0023C10000100000001 /* PerformanceThreadReader.swift in Sources */,
 				0A22C0023C10000100000002 /* ExamplePerformanceService.swift in Sources */,
 				0A22C0023C10000100000003 /* ExamplePerformanceModule.mm in Sources */,
+				0A22C0023C10000100000004 /* ChartMetalBenchmark.swift in Sources */,
 				761780ED2CA45674006654EE /* AppDelegate.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

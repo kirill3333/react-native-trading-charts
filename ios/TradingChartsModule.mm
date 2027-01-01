@@ -115,6 +115,24 @@ RCT_EXPORT_MODULE(TradingCharts)
   [[TradingChartsRegistry shared] clearPriceLinesForChart:chartId];
 }
 
+- (void)navigate:(NSString *)chartId
+          action:(NSString *)action
+           first:(double)first
+          second:(double)second
+            snap:(NSString *)snap
+           align:(NSString *)align
+         resolve:(RCTPromiseResolveBlock)resolve
+          reject:(RCTPromiseRejectBlock)reject {
+  [[TradingChartsRegistry shared]
+      navigateForChart:chartId action:action first:first second:second snap:snap align:align
+               success:^(NSArray<NSNumber *> *values) {
+                 resolve(values);
+               }
+               failure:^{
+                 reject(@"E_CHART_NOT_MOUNTED", @"Chart is not mounted", nil);
+               }];
+}
+
 - (void)getPriceLines:(NSString *)chartId
                resolve:(RCTPromiseResolveBlock)resolve
                 reject:(RCTPromiseRejectBlock)reject {

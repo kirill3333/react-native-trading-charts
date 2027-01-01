@@ -1,3 +1,4 @@
+export { useDrawingEditor } from './useDrawingEditor';
 export { TradingCharts } from './TradingCharts';
 export { TradingChartsView } from './TradingChartsView';
 export { createTradeBatcher } from './tradeBatcher';
@@ -5,6 +6,9 @@ export type { TradeBatcher, TradeBatcherOptions } from './tradeBatcher';
 export type {
   ChartTheme,
   ChartAppearance,
+  PriceMarkerLine,
+  PriceMarkerPlacement,
+  PriceMarkerTitle,
   ChartPulseDotAppearance,
   ChartAreaAppearance,
   ChartBaselineAppearance,
@@ -56,6 +60,12 @@ export type {
   OhlcValueSource,
   PriceExtremesOptions,
   PriceLineOptions,
+  ChartDrawing,
+  DrawingInteractionEvent,
+  RangeStudies,
+  ChartAnchor,
+  PriceLineRule,
+  PriceLineInteractionEvent,
   PaneResizeEvent,
   PriceScaleChangeEvent,
   PriceScaleMargins,
@@ -77,5 +87,11 @@ export type {
   XAxisDateFormats,
   YAxisOptions,
   YAxisPressEvent,
+  ChartMarker,
+  MarkerPressEvent,
+  PlotPressEvent,
+  TimeRange,
+  TimeResult,
+  TimeTarget,
   YAxisValueFormat,
 } from './types';

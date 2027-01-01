@@ -7,9 +7,18 @@ import UIKit
 final class ChartLabelLayout {
   let configuration: ResolvedChartConfiguration
   let style: OverlayStyle
+  let currentMarker: PriceMarkerLayout
+  let levelMarker: PriceMarkerLayout
   let formatters: ChartFormatters
   var priceLineOrder: PriceLineOrder
+  var levelHits: [LevelHit] = []
+  var priceRows = PriceRows()
+  var lineTemplates: [PriceLineTemplate] = []
+  var priceObstacles: [CGRect] = []
+  var priceLinks: [LabelBox] = []
   var legendBounds: [CGRect] = []
+  var inlineCursor = CGRect.null
+  private var digits: [ObjectIdentifier: ChartDigitPatterns] = [:]
   private let tooltipFields: [String]
   private let showTooltipHeader: Bool
   private let xAxisLayoutCache = NSCache<NSString, ChartTextLayout>()
@@ -17,11 +26,13 @@ final class ChartLabelLayout {
   private let extremaLayoutCache = NSCache<NSString, ChartTextLayout>()
   let indicatorLayoutCache = NSCache<NSString, ChartTextLayout>()
   private let currentPriceLayoutCache = NSCache<NSString, ChartTextLayout>()
-  let priceLineLayoutCache = NSCache<NSString, ChartTextLayout>()
+  var levelText: [LevelTextKey: ChartTextLayout] = [:]
   private let crosshairPriceLayoutCache = NSCache<NSString, ChartTextLayout>()
   private let crosshairTimeLayoutCache = NSCache<NSString, ChartTextLayout>()
   private let tooltipHeaderLayoutCache = NSCache<NSString, ChartTextLayout>()
-  private let tooltipLabelLayoutCache = NSCache<NSString, ChartTextLayout>()
+  private lazy var tooltipLabels = ChartTextLayout(
+    text: tooltipFields.map { tooltipLabel($0, config: configuration.native) }.joined(separator: "\n"),
+    attributes: multilineAttributes(style.tooltipLabel))
   private let tooltipValueLayoutCache = NSCache<NSString, ChartTextLayout>()
   private let tooltipUpLayoutCache = NSCache<NSString, ChartTextLayout>()
   private let tooltipDownLayoutCache = NSCache<NSString, ChartTextLayout>()
@@ -29,9 +40,26 @@ final class ChartLabelLayout {
   init(configuration: ResolvedChartConfiguration, previous: ChartLabelLayout?) {
     self.configuration = configuration
     style = OverlayStyle.resolve(configuration)
+    let appearance = configuration.presentation.dictionary("appearance")
+    currentMarker = PriceMarkerLayout(appearance.dictionary("currentPrice"))
+    levelMarker = PriceMarkerLayout(appearance.dictionary("priceLines"))
     formatters = previous?.formatters ?? ChartFormatters()
     formatters.configure(configuration)
     priceLineOrder = previous?.priceLineOrder ?? PriceLineOrder()
+    let tooltipStyle = appearance.dictionary("tooltip")
+    let cursorStyle = appearance.dictionary("crosshair")
+    if tooltipStyle.dictionary("valueText").string("fontFamily").isEmpty {
+      for cache in [tooltipUpLayoutCache, tooltipDownLayoutCache, tooltipValueLayoutCache] {
+        digits[ObjectIdentifier(cache)] = ChartDigitPatterns()
+      }
+    }
+    if cursorStyle.dictionary("priceLabel").dictionary("text").string("fontFamily").isEmpty {
+      digits[ObjectIdentifier(crosshairPriceLayoutCache)] = ChartDigitPatterns()
+    }
+    let priceText = appearance.dictionary("currentPrice").dictionary("label").dictionary("text")
+    if priceText.string("fontFamily").isEmpty {
+      digits[ObjectIdentifier(currentPriceLayoutCache)] = ChartDigitPatterns()
+    }
     let crosshair = configuration.presentation.dictionary("crosshair")
     tooltipFields = crosshair["tooltipFields"] as? [String] ?? [
       "open", "close", "high", "low", "amplitude", "changePercent", "change", "volume"
@@ -42,12 +70,10 @@ final class ChartLabelLayout {
     extremaLayoutCache.countLimit = 48
     indicatorLayoutCache.countLimit = 80
     currentPriceLayoutCache.countLimit = 64
-    priceLineLayoutCache.countLimit = 256
-    crosshairPriceLayoutCache.countLimit = 64
+    crosshairPriceLayoutCache.countLimit = 128
     crosshairTimeLayoutCache.countLimit = 128
     tooltipHeaderLayoutCache.countLimit = 48
-    tooltipLabelLayoutCache.countLimit = 48
-    tooltipValueLayoutCache.countLimit = 64
+    tooltipValueLayoutCache.countLimit = 384
     tooltipUpLayoutCache.countLimit = 48
     tooltipDownLayoutCache.countLimit = 48
   }
@@ -100,9 +126,12 @@ final class ChartLabelLayout {
         let volumeFormatter = formatters.volumeFormatterToken(scaleId: scaleId)
         for offset in 0..<Int(pane.y_tick_count) {
           let tick = frame.paneYTick(at: Int(pane.y_tick_offset) + offset)
-          let text = pane.volume_format
+          var text = pane.volume_format
             ? formatters.formatVolume(tick.value, using: volumeFormatter)
             : formatters.formatValue(tick.value, using: valueFormatter)
+          if paneIndex == 0, configuration.native.reference_price > 0 {
+            text = String(format: "%.2f%%", tick.value)
+          }
           let layout = cachedLayout(text, attributes: style.yAxis, cache: yAxisLayoutCache)
           let rawX = CGFloat(pane.plot.right) + 6
           let labelY = group.labelY(at: CGFloat(tick.position), height: layout.size.height,
@@ -118,19 +147,45 @@ final class ChartLabelLayout {
     return result
   }
 
-  func staticLabels(frame: ChartRenderFrame) -> StaticPresentation {
-    let lines = priceLineLabels(frame: frame)
+  func staticLabels(frame: ChartRenderFrame, reuseLines: Bool) -> StaticPresentation {
+    let currentVisible = frame.currentPriceVisible && configuration.native.show_current_price_label
+    let levelsVisible = levelMarker.visible || levelMarker.showTitle
+    let hasCaption = frame.currentPriceVisible && currentMarker.showTitle && !currentMarker.text.isEmpty
+    let offset = currentVisible || hasCaption ? 1 : 0
+    let font = style.currentPrice[.font] as? UIFont
+    let axis = style.yAxis[.font] as? UIFont
+    let height = max(20, ceil(font?.lineHeight ?? 14) + 6, ceil(axis?.lineHeight ?? 14) + 4)
+    priceRows.arrange(count: offset + (levelsVisible ? frame.priceLineCount : 0),
+                      top: CGFloat(frame.plot.top), bottom: CGFloat(frame.plot.bottom),
+                      height: height, gap: 2) { index in
+      CGFloat(index < offset ? frame.currentPriceY : frame.priceLineY(at: index - offset))
+    }
+    priceLinks.removeAll(keepingCapacity: true)
+    priceObstacles.removeAll(keepingCapacity: true)
+    let lines = priceLineLabels(frame: frame, offset: offset, reuse: reuseLines)
     let extrema = extremaLabels(frame: frame)
     var current: BadgePresentation?
-    if frame.currentPriceVisible && configuration.native.show_current_price_label {
+    let currentY = offset > 0 ? priceRows.centers.first ?? CGFloat(frame.currentPriceY)
+      : CGFloat(frame.currentPriceY)
+    if currentVisible {
       let text = formatters.formatValue(frame.currentPrice, role: "currentPrice")
       current = badge(text: text,
-        y: max(10, min(max(10, CGFloat(frame.height) - 10), CGFloat(frame.currentPriceY))),
+        y: currentY,
         color: uiColor(frame.currentPriceLabelColor), attributes: style.currentPrice,
         border: style.currentPriceBorder, cache: currentPriceLayoutCache,
-        frame: frame)
+        frame: frame, marker: currentMarker)
     }
-    return StaticPresentation(priceLines: lines, extrema: extrema, currentPrice: current)
+    let title = frame.currentPriceVisible ? priceTitle(
+      currentMarker.text, marker: currentMarker, y: currentY,
+      color: frame.currentPriceLabelColor, frame: frame, badge: current?.box.frame
+    ) : nil
+    if let current {
+      priceObstacles.append(current.box.frame)
+      linkBadge(current, to: CGFloat(frame.currentPriceY), frame: frame)
+    }
+    if let title { priceObstacles.append(title.box.frame) }
+    return StaticPresentation(priceLines: lines, links: priceLinks, extrema: extrema,
+                              currentPrice: current, currentTitle: title)
   }
 
   private func extremaLabels(frame: ChartRenderFrame) -> ExtremaPresentation {
@@ -171,6 +226,7 @@ final class ChartLabelLayout {
   }
 
   func crosshairPrice(frame: ChartRenderFrame) -> BadgePresentation? {
+    inlineCursor = .null
     guard frame.crosshairVisible else { return nil }
     let active = min(max(frame.activePaneIndex, 0), max(frame.paneCount - 1, 0))
     let pane = frame.paneCount > 0 ? frame.pane(at: active) : NativePaneSnapshot()
@@ -178,16 +234,26 @@ final class ChartLabelLayout {
     let text = pane.volume_format
       ? formatters.formatVolume(frame.crosshairPrice, scaleId: scaleId)
       : formatters.formatValue(frame.crosshairPrice, role: active == 0 ? "crosshairPrice" : "scale:\(scaleId)")
-    return badge(text: text, y: CGFloat(frame.crosshairY),
+    let label = badge(text: text, y: CGFloat(frame.crosshairY),
       color: style.crosshairPriceBackground, attributes: style.crosshairPrice,
       border: style.crosshairPriceBorder, cache: crosshairPriceLayoutCache,
       frame: frame)
+    let rect = label.box.frame
+    guard priceObstacles.contains(where: { $0.intersects(rect.insetBy(dx: 0, dy: -1)) }) else { return label }
+    let left = CGFloat(frame.plot.left)
+    let right = max(left, CGFloat(frame.plot.right) - rect.width)
+    let leftBox = rect.offsetBy(dx: left - rect.minX, dy: 0)
+    let origin = priceObstacles.contains(where: { $0.intersects(leftBox) }) ? right : left
+    let box = LabelBox(frame: rect.offsetBy(dx: max(left, origin) - rect.minX, dy: 0),
+                       color: label.box.color, border: label.box.border)
+    inlineCursor = box.frame
+    return BadgePresentation(layout: label.layout, box: box)
   }
 
   func selectionLabels(frame: ChartRenderFrame) -> SelectionPresentation? {
     guard frame.crosshairVisible else { return nil }
     let timeIndex = formatters.timeFormatIndex(for: frame, showSeconds: configuration.native.show_seconds)
-    let time = formatters.formatTime(frame.selectedCandle.timestamp, index: timeIndex, full: true, tooltip: false)
+    let time = formatters.formatTime(frame.crosshairTime, index: timeIndex, full: true, tooltip: false)
     let timeLayout = cachedLayout(
       time, attributes: style.crosshairTime, cache: crosshairTimeLayoutCache
     )
@@ -209,7 +275,8 @@ final class ChartLabelLayout {
     let showTooltip = configuration.native.show_tooltip && (showTooltipHeader || !tooltipFields.isEmpty)
     if showTooltip {
       let candle = frame.selectedCandle
-      var fields: [String] = []; var labels: [String] = []; var values: [String] = []
+      var values: [String] = []
+      values.reserveCapacity(tooltipFields.count)
       for field in tooltipFields {
         let value: String?
         switch field {
@@ -230,12 +297,11 @@ final class ChartLabelLayout {
         default: value = nil
         }
         guard let value else { continue }
-        fields.append(field)
-        labels.append(tooltipLabel(field, config: configuration.native)); values.append(value)
+        values.append(value)
       }
       selection.tooltip = tooltipLayout(
         frame: frame, timeIndex: timeIndex, opacity: configuration.native.tooltip_background_opacity,
-        fields: fields, labels: labels, values: values
+        values: values
       )
     }
     return selection
@@ -243,16 +309,18 @@ final class ChartLabelLayout {
 
   private func tooltipLayout(
     frame: ChartRenderFrame, timeIndex: Int, opacity: Float,
-    fields: [String], labels: [String], values: [String]
+    values: [String]
   ) -> TooltipPresentation {
-    let labelText = labels.joined(separator: "\n")
-    let labelsLayout = cachedLayout(
-      labelText, attributes: multilineAttributes(style.tooltipLabel),
-      cache: tooltipLabelLayoutCache)
+    let labelsLayout = tooltipLabels
     let direction = frame.selectedChange > 0 ? 1 : (frame.selectedChange < 0 ? -1 : 0)
-    let valuesLayout = tooltipValuesLayout(
-      fields: fields, values: values, direction: direction
-    )
+    let rows = values.indices.map { index in
+      let change = tooltipFields[index] == "changePercent" || tooltipFields[index] == "change"
+      let sign = change ? direction : 0
+      let attributes = sign > 0 ? style.tooltipUp : (sign < 0 ? style.tooltipDown : style.tooltipValue)
+      let cache = sign > 0 ? tooltipUpLayoutCache : (sign < 0 ? tooltipDownLayoutCache : tooltipValueLayoutCache)
+      return cachedLayout(values[index], attributes: attributes, cache: cache)
+    }
+    let valueWidth = rows.reduce(CGFloat.zero) { max($0, $1.size.width) }
     let headerText = formatters.formatTime(
       frame.selectedCandle.timestamp, index: timeIndex, full: true, tooltip: true
     )
@@ -262,7 +330,7 @@ final class ChartLabelLayout {
     let valueFont = style.tooltipValue[.font] as? UIFont ?? UIFont.systemFont(ofSize: 11)
     let rowHeight = max(labelFont.lineHeight, valueFont.lineHeight)
     let headerHeight = showTooltipHeader ? max(17, headerLayout.size.height) : 0
-    let rowsWidth = labels.isEmpty ? 0 : labelsLayout.size.width + 12 + valuesLayout.size.width
+    let rowsWidth = values.isEmpty ? 0 : labelsLayout.size.width + 12 + valueWidth
     let width = max(showTooltipHeader ? headerLayout.size.width : 0, rowsWidth) + 20
     let rowsHeight = CGFloat(values.count) * rowHeight
     let height = headerHeight + rowsHeight + 18
@@ -280,9 +348,10 @@ final class ChartLabelLayout {
     if !values.isEmpty {
       tooltip.lines.append(TextPresentation(layout: labelsLayout,
         frame: CGRect(x: box.minX + 10, y: y, width: labelsLayout.size.width, height: rowsHeight)))
-      tooltip.values = TextPresentation(layout: valuesLayout,
-        frame: CGRect(x: box.minX + 10 + labelsLayout.size.width + 12, y: y,
-                      width: valuesLayout.size.width, height: rowsHeight))
+      let column = CGRect(x: box.minX + 22 + labelsLayout.size.width, y: y, width: valueWidth, height: rowsHeight)
+      tooltip.valueHeight = valueFont.lineHeight
+      tooltip.valueAscender = valueFont.ascender
+      tooltip.values = rows.map { TextPresentation(layout: $0, frame: column) }
     }
     return tooltip
   }
@@ -291,41 +360,15 @@ final class ChartLabelLayout {
     text: String, y: CGFloat, color: UIColor,
     attributes: [NSAttributedString.Key: Any], border: BorderStyle,
     cache: NSCache<NSString, ChartTextLayout>,
-    frame: ChartRenderFrame
+    frame: ChartRenderFrame, marker: PriceMarkerLayout? = nil
   ) -> BadgePresentation {
     let layout = cachedLayout(text, attributes: attributes, cache: cache)
     let width = min(CGFloat(configuration.native.y_axis_width), layout.size.width + 12)
-    let x = CGFloat(frame.plot.right)
+    let x = marker?.badgeX(frame: frame, width: width) ?? CGFloat(frame.plot.right)
     let height = max(20, layout.size.height + 6); let half = height / 2
     let clampedY = max(half, min(max(half, CGFloat(frame.height) - half), y))
     let rect = CGRect(x: x, y: clampedY - half, width: width, height: height)
     return BadgePresentation(layout: layout, box: LabelBox(frame: rect, color: color, border: border))
-  }
-
-  private func tooltipValuesLayout(
-    fields: [String], values: [String], direction: Int
-  ) -> ChartTextLayout {
-    let cache = direction > 0
-      ? tooltipUpLayoutCache : (direction < 0 ? tooltipDownLayoutCache : tooltipValueLayoutCache)
-    let key = "\(direction)\u{1f}\(fields.joined(separator: ","))\u{1f}\(values.joined(separator: "\n"))" as NSString
-    if let layout = cache.object(forKey: key) { return layout }
-
-    let valueAttributes = multilineAttributes(style.tooltipValue)
-    let changeAttributes = multilineAttributes(
-      direction > 0 ? style.tooltipUp : (direction < 0 ? style.tooltipDown : style.tooltipValue)
-    )
-    let attributedString = NSMutableAttributedString(string: "")
-    for index in values.indices {
-      let isChange = fields[index] == "changePercent" || fields[index] == "change"
-      let line = index == 0 ? values[index] : "\n\(values[index])"
-      attributedString.append(NSAttributedString(
-        string: line,
-        attributes: isChange ? changeAttributes : valueAttributes
-      ))
-    }
-    let layout = ChartTextLayout(attributedString: attributedString)
-    cache.setObject(layout, forKey: key)
-    return layout
   }
 
   func cachedLayout(
@@ -336,7 +379,15 @@ final class ChartLabelLayout {
     // presentation configuration changes, so the text itself is a complete key.
     let key = (cacheSuffix.isEmpty ? text : "\(cacheSuffix)\u{1f}\(text)") as NSString
     if let value = cache.object(forKey: key) { return value }
-    let value = ChartTextLayout(text: text, attributes: attributes)
+    if let line = digits[ObjectIdentifier(cache)]?.line(text, attributes: attributes) {
+      let value = ChartTextLayout(numeric: line)
+      cache.setObject(value, forKey: key)
+      return value
+    }
+    let single = cache === tooltipValueLayoutCache || cache === tooltipUpLayoutCache
+      || cache === tooltipDownLayoutCache || cache === tooltipHeaderLayoutCache
+      || cache === crosshairPriceLayoutCache || cache === crosshairTimeLayoutCache
+    let value = ChartTextLayout(text: text, attributes: attributes, singleLine: single)
     cache.setObject(value, forKey: key)
     return value
   }

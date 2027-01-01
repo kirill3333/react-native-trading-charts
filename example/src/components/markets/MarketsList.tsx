@@ -17,6 +17,7 @@ import {
 import { createThemedStyles } from '../../createThemedStyles';
 import { type MarketProvider, type MarketTicker } from '../../api/marketData';
 import { type AppThemeColors } from '../../theme';
+import { TokenLogo } from './TokenLogo';
 import { useAppTheme } from '../../themeContext';
 
 const ROW_HEIGHT = 73;
@@ -51,6 +52,11 @@ export function MarketsList({
       </View>
       <FlashList
         data={tickers}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        ListEmptyComponent={
+          <Text style={styles.empty}>No matching markets</Text>
+        }
         key={provider}
         keyExtractor={(item) => `${provider}:${item.symbol}`}
         maintainVisibleContentPosition={{ disabled: true }}
@@ -92,8 +98,9 @@ function TickerRow({ ticker, onPress }: TickerRowProps) {
         pressed && styles.tickerRowPressed,
       ]}
     >
+      <TokenLogo symbol={pair.base} />
       <View style={styles.tickerIdentity}>
-        <Text style={styles.tickerSymbol}>
+        <Text numberOfLines={1} style={styles.tickerSymbol}>
           {pair.base}
           <Text style={styles.quoteSymbol}> / {pair.quote}</Text>
         </Text>
@@ -112,13 +119,13 @@ function TickerRow({ ticker, onPress }: TickerRowProps) {
           {change}
         </Text>
       </View>
-      <Text style={styles.disclosure}>›</Text>
     </Pressable>
   );
 }
 
 function createStyles(colors: AppThemeColors) {
   return StyleSheet.create({
+    empty: { textAlign: 'center', color: colors.textSecondary, padding: 32 },
     columnLabels: {
       borderBottomColor: colors.borderSubtle,
       borderBottomWidth: StyleSheet.hairlineWidth,
@@ -142,7 +149,7 @@ function createStyles(colors: AppThemeColors) {
       paddingHorizontal: 20,
     },
     tickerRowPressed: { backgroundColor: colors.pressed },
-    tickerIdentity: { flex: 1 },
+    tickerIdentity: { flex: 1, marginLeft: 12 },
     tickerSymbol: { color: colors.text, fontSize: 16, fontWeight: '700' },
     quoteSymbol: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
     turnoverText: { color: colors.textMuted, fontSize: 12, marginTop: 6 },
@@ -166,12 +173,6 @@ function createStyles(colors: AppThemeColors) {
       fontVariant: ['tabular-nums'],
       fontWeight: '700',
       marginTop: 5,
-    },
-    disclosure: {
-      color: colors.textMuted,
-      fontSize: 26,
-      marginLeft: 12,
-      marginTop: -3,
     },
   });
 }

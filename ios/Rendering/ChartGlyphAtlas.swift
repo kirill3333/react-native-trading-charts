@@ -50,8 +50,11 @@ final class ChartGlyphAtlas {
     space: usesColor ? CGColorSpaceCreateDeviceRGB() : CGColorSpaceCreateDeviceGray(),
     bitmapInfo: (usesColor ? CGImageAlphaInfo.premultipliedLast : .none).rawValue)
   private var texture: MTLTexture?
+  // Shaders read absolute texels. Publish only populated rows, keeping the
+  // CPU packing space and previously submitted immutable textures intact.
+  private var usedRows: Int { max(1, cursorY + rowHeight) }
 #if TRADING_CHARTS_EXAMPLE_DIAGNOSTICS
-  var pendingTextureBytes: Int { texture == nil ? rowBytes * side : 0 }
+  var pendingTextureBytes: Int { texture == nil ? rowBytes * usedRows : 0 }
 #endif
   var glyphCount: Int { entries.count }
 
@@ -76,13 +79,13 @@ final class ChartGlyphAtlas {
   func publishedTexture(device: MTLDevice) throws -> MTLTexture {
     if let texture { return texture }
     let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-      pixelFormat: usesColor ? .rgba8Unorm : .r8Unorm, width: side, height: side, mipmapped: false)
+      pixelFormat: usesColor ? .rgba8Unorm : .r8Unorm, width: side, height: usedRows, mipmapped: false)
     descriptor.storageMode = .shared
     descriptor.usage = .shaderRead
     guard let next = device.makeTexture(descriptor: descriptor) else { throw Failure.allocation }
     next.label = "Chart text glyphs"
     guard let address = bitmap?.data else { throw Failure.allocation }
-    next.replace(region: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0,
+    next.replace(region: MTLRegionMake2D(0, 0, side, usedRows), mipmapLevel: 0,
                  withBytes: address, bytesPerRow: rowBytes)
     texture = next
     return next

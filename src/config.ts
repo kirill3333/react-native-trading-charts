@@ -3,6 +3,9 @@ import {
   type AdditionalOhlcSeriesOptions,
   type AdditionalChartSeriesOptions,
   type ChartAppearance,
+  type PriceMarkerLine,
+  type PriceMarkerPlacement,
+  type PriceMarkerTitle,
   type ChartBorderStyle,
   type ChartFormatters,
   type ChartLineAppearance,
@@ -714,6 +717,47 @@ function resolvePulseDot(
   return pulse;
 }
 
+function markerLine(line: PriceMarkerLine = {}, path: string) {
+  const style = line.style ?? 'dashed';
+  if (!['solid', 'dashed', 'dotted'].includes(style))
+    throw new TypeError(path + '.style is invalid');
+  return {
+    visible: line.visible ?? true,
+    style,
+    width:
+      line.width === undefined
+        ? undefined
+        : finitePositive(line.width, path + '.width'),
+    opacity: opacity(line.opacity ?? 1, path + '.opacity'),
+    color:
+      line.color === undefined ? undefined : color(line.color, path + '.color'),
+  };
+}
+
+function markerPlacement(label: PriceMarkerPlacement = {}, path: string) {
+  const position = label.position ?? 'axis';
+  if (!['axis', 'left', 'right'].includes(position))
+    throw new TypeError(path + '.position is invalid');
+  return {
+    position,
+    inset: finiteNonNegative(label.inset ?? 8, path + '.inset'),
+  };
+}
+
+function markerTitle(title: PriceMarkerTitle = {}, path: string) {
+  const align = title.align ?? 'right';
+  if (!['left', 'center', 'right'].includes(align))
+    throw new TypeError(path + '.align is invalid');
+  return {
+    visible: title.visible ?? true,
+    align,
+    color:
+      title.color === undefined
+        ? undefined
+        : color(title.color, path + '.color'),
+  };
+}
+
 function resolveAppearance(
   input: ChartAppearance | undefined,
   theme: Required<ChartTheme>,
@@ -910,17 +954,36 @@ function resolveAppearance(
       ),
     },
     currentPrice: {
+      title: {
+        ...markerTitle(
+          input?.currentPrice?.title,
+          'appearance.currentPrice.title'
+        ),
+        text: input?.currentPrice?.title?.text?.trim() ?? '',
+      },
       line: {
+        ...markerLine(
+          input?.currentPrice?.line,
+          'appearance.currentPrice.line'
+        ),
         upColor: color(
-          input?.currentPrice?.line?.upColor ?? activeUpColor,
+          input?.currentPrice?.line?.color ??
+            input?.currentPrice?.line?.upColor ??
+            activeUpColor,
           'appearance.currentPrice.line.upColor'
         ),
         downColor: color(
-          input?.currentPrice?.line?.downColor ?? activeDownColor,
+          input?.currentPrice?.line?.color ??
+            input?.currentPrice?.line?.downColor ??
+            activeDownColor,
           'appearance.currentPrice.line.downColor'
         ),
       },
       label: {
+        ...markerPlacement(
+          input?.currentPrice?.label,
+          'appearance.currentPrice.label'
+        ),
         upBackgroundColor: color(
           input?.currentPrice?.label?.upBackgroundColor ?? activeUpColor,
           'appearance.currentPrice.label.upBackgroundColor'
@@ -942,7 +1005,18 @@ function resolveAppearance(
       },
     },
     priceLines: {
+      pinToEdge: input?.priceLines?.pinToEdge ?? false,
+      line: markerLine(input?.priceLines?.line, 'appearance.priceLines.line'),
+      title: markerTitle(
+        input?.priceLines?.title,
+        'appearance.priceLines.title'
+      ),
       label: {
+        ...markerPlacement(
+          input?.priceLines?.label,
+          'appearance.priceLines.label'
+        ),
+        visible: input?.priceLines?.label?.visible ?? true,
         border: {
           radius: finiteNonNegative(
             input?.priceLines?.label?.border?.radius ?? 0,
@@ -2046,12 +2120,33 @@ export function resolveChartConfig(
     props.crosshair?.tooltipBackgroundOpacity ?? 1,
     'crosshair.tooltipBackgroundOpacity'
   );
+  const activation = props.crosshair?.activation ?? 'both';
+  const snap = props.crosshair?.snap ?? 'bar';
+  const offsetY = props.crosshair?.offsetY ?? 0;
+  const invalidOffset =
+    !Number.isFinite(offsetY) || offsetY < 0 || offsetY > 160;
+  if (
+    !['tap', 'longPress', 'both', 'manual'].includes(activation) ||
+    !['bar', 'close', 'ohlc', 'free'].includes(snap) ||
+    invalidOffset
+  )
+    throw new TypeError('Invalid crosshair interaction');
   const crosshairLineStyle = props.crosshair?.lineStyle ?? 'solid';
   if (crosshairLineStyle !== 'solid' && crosshairLineStyle !== 'dashed') {
     throw new TypeError("crosshair.lineStyle must be 'solid' or 'dashed'");
   }
 
   const axisHeight = finitePositive(props.xAxis?.height ?? 26, 'xAxis.height');
+  const rightPadding = props.xAxis?.rightPadding ?? 2.5;
+  if (!Number.isFinite(rightPadding) || rightPadding < 0 || rightPadding > 200)
+    throw new TypeError('Expected rightPadding between 0 and 200 bars');
+  const scaleMode = props.yAxis?.scaleMode ?? 'linear';
+  if (!['linear', 'log', 'percentage'].includes(scaleMode))
+    throw new TypeError('Invalid scaleMode');
+  const referencePrice =
+    scaleMode === 'percentage'
+      ? finitePositive(props.yAxis?.referencePrice ?? 0, 'yAxis.referencePrice')
+      : 0;
   const xAxisSpacing = props.xAxis?.spacing ?? 'time';
   if (xAxisSpacing !== 'time' && xAxisSpacing !== 'logical') {
     throw new TypeError("xAxis.spacing must be 'time' or 'logical'");
@@ -2183,6 +2278,7 @@ export function resolveChartConfig(
     series: resolvedSeries,
     panes: orderedPanes,
     additionalSeries,
+    allowMarkerOverlap: props.allowMarkerOverlap ?? false,
     panesResizable: props.panesResizable ?? orderedPanes.length > 1,
     theme,
     appearance,
@@ -2194,16 +2290,20 @@ export function resolveChartConfig(
       timeZone: props.xAxis?.timeZone ?? 'UTC',
       showSeconds: props.xAxis?.showSeconds ?? false,
       spacing: xAxisSpacing,
+      rightPadding,
     },
     yAxis: {
       visible: props.yAxis?.visible ?? true,
       width: axisWidth,
       defaultScale: yAxisDefaultScale,
+      scaleMode,
+      referencePrice,
       scaleMargins: { ...scaleMargins },
       valueFormat,
     },
     gestures: {
       pan: props.gestures?.pan ?? true,
+      panY: props.gestures?.panY ?? false,
       zoom: props.gestures?.zoom ?? true,
       yAxisScale: props.gestures?.yAxisScale ?? props.gestures?.zoom ?? true,
     },
@@ -2217,6 +2317,10 @@ export function resolveChartConfig(
     },
     crosshair: {
       enabled: props.crosshair?.enabled ?? true,
+      activation,
+      snap,
+      offsetY,
+      haptics: props.crosshair?.haptics ?? false,
       showTooltip: props.crosshair?.showTooltip ?? true,
       showTooltipHeader: props.crosshair?.showTooltipHeader ?? true,
       tooltipBackgroundOpacity,

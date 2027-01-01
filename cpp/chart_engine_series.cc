@@ -266,6 +266,9 @@ const std::vector<Candle>* ChartEngine::SourceCandlesLocked(
 void ChartEngine::RefreshDerivedDependentsLocked(
     const std::string& source_series_id, size_t first_changed_source_index,
     MutationScope& mutation) {
+  if (source_series_id == "main" && snapshot_storage_.studies) {
+    snapshot_storage_.studies->InvalidateFrom(first_changed_source_index);
+  }
   for (SeriesData& series : additional_series_) {
     const SeriesSource source = series.config.source;
     if (IsDerivedOhlcvSource(source) && source != SeriesSource::kOhlcvVolume &&

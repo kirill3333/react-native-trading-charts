@@ -1,23 +1,22 @@
-import { useChartSettingsStore } from '../../../stores/chartSettingsStore';
+import { useChartFields, toggle } from '../SettingsFields';
 import { SettingsSection } from '../SettingsSection';
-import { SettingSwitch } from '../SettingSwitch';
 
 export function GesturesSettingsSection() {
-  const settings = useChartSettingsStore((state) => state.settings);
-  const updateSettings = useChartSettingsStore((state) => state.updateSettings);
-
+  const { field } = useChartFields();
   return (
     <SettingsSection title="Gestures">
-      <SettingSwitch
-        label="Pan"
-        onValueChange={(panEnabled) => updateSettings({ panEnabled })}
-        value={settings.panEnabled}
-      />
-      <SettingSwitch
-        label="Zoom"
-        onValueChange={(zoomEnabled) => updateSettings({ zoomEnabled })}
-        value={settings.zoomEnabled}
-      />
+      {toggle('Pan', field('panEnabled'))}
+      {toggle('Zoom', field('zoomEnabled'))}
+      {toggle(
+        'Vertical pan',
+        field('panY'),
+        'Double tap the price axis to reset'
+      )}
+      {toggle(
+        'Drag price levels',
+        field('dragLevels'),
+        'Move a price badge or caption in Perps and Token'
+      )}
     </SettingsSection>
   );
 }

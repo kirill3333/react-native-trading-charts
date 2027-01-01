@@ -17,6 +17,7 @@
 
 #include "cpp/chart_engine.h"
 #include "cpp/internal/indicator_series.h"
+#include "cpp/internal/pane_layout.h"
 #include "cpp/internal/render_snapshot_builder.h"
 #include "cpp/internal/triangle_geometry.h"
 #include "cpp/tests/chart_engine_test_helpers.h"
@@ -25,6 +26,532 @@
 namespace trading_charts::test {
 
 namespace {
+
+void TestDrawingEditing() {
+  ChartEngine engine;
+  ChartConfig config;
+  config.resolution.unit = ResolutionUnit::kSecond;
+  engine.SetConfig(config);
+  engine.SetSize(440, 300);
+  const double bars[] = {1000, 10, 10, 10,   10, 1,  2000, 20, 20,
+                         20,   20, 1,  3000, 14, 20, 10,   16, 0};
+  assert(engine.SetHistory(bars, std::size(bars)) == UpdateStatus::kApplied);
+  engine.FitContent();
+  const double shapes[] = {1000, 15, 1000, 15, 255, 1, 1, 5, 11,
+                           1000, 15, 1000, 15, 255, 1, 1, 5, 20};
+  assert(engine.SetDrawings(shapes, std::size(shapes)));
+  const auto initial = engine.Snapshot();
+  const auto x = initial->plot.left + 40;
+  const auto y = internal::ProjectValueY(
+      initial->plot, 15, initial->visible_y_min, initial->visible_y_max);
+  assert(engine.SelectDrawing(x, y) == 2);
+  assert(engine.SelectDrawing(x, y + 50) == 0);
+  assert(engine.BeginDrawingDrag(x, y));
+  assert(engine.MoveDrawing(x + 15, y - 25));
+  const auto preview = engine.Snapshot();
+  assert(ContentOf(*preview) != ContentOf(*initial));
+  assert(!engine.MoveDrawing(x + 15, y - 25));
+  const auto edit = engine.EndDrawingDrag(true);
+  assert(edit.id == 1 && edit.part == 3 && edit.dt == 0 && edit.dv > 0);
+  // Ignoring a proposal sends no new props. Restore both pixels and hits.
+  assert(ContentOf(*engine.Snapshot()) == ContentOf(*initial));
+  assert(engine.SelectDrawing(x, y - 25) == 0);
+  assert(engine.BeginDrawingDrag(x, y));
+  assert(engine.MoveDrawing(x, y - 50));
+  assert(engine.EndDrawingDrag(false).id == -1);
+  assert(ContentOf(*engine.Snapshot()) == ContentOf(*initial));
+  assert(!engine.BeginDrawingDrag(x, y + 50));
+  const double locked[] = {1000, 15, 1000, 15, 255, 1, 1, 5, 14};
+  assert(engine.SetDrawings(locked, std::size(locked)));
+  assert(!engine.BeginDrawingDrag(x, y));
+  assert(engine.SelectDrawing(x, y) == 1);
+  const auto t1 = engine.PlotValueAt(x, y).timestamp;
+  const auto t2 = engine.PlotValueAt(x + 120, y).timestamp;
+  assert(t1 >= 0 && t2 > t1);
+  {
+    const double segment[] = {t1, 15, t2, 15, 255, 1, 1, 0, 11};
+    assert(engine.SetDrawings(segment, std::size(segment)));
+    assert(engine.BeginDrawingDrag(x, y));
+    assert(engine.MoveDrawing(x, y - 20));
+    const auto corner = engine.Snapshot();
+    const auto grip = engine.EndDrawingDrag(true);
+    assert(ContentOf(*engine.Snapshot()) != ContentOf(*corner));
+    assert(grip.part == 1);
+    const auto moved = grip.Apply({t1, 15, t2, 15, {}, 1, 0, true, 1});
+    assert(moved.first > 15 && moved.second == 15);
+    const double confirmed[] = {t1, moved.first, t2, 15, 255, 1, 1, 0, 11};
+    assert(engine.SetDrawings(confirmed, std::size(confirmed)));
+    assert(ContentOf(*engine.Snapshot()) == ContentOf(*corner));
+    assert(engine.BeginDrawingDrag(x + 60, y - 10));
+    assert(engine.MoveDrawing(x + 70, y + 10));
+    assert(engine.EndDrawingDrag(true).part == 3);
+    assert(engine.BeginDrawingDrag(x + 120, y));
+    assert(engine.SetDrawings(nullptr, 0));
+    assert(!engine.MoveDrawing(x, y));
+    assert(engine.EndDrawingDrag(true).id == -1);
+  }
+}
+
+void TestGroupedDrawingEditing() {
+  ChartEngine engine;
+  ChartConfig config;
+  config.logical_spacing = true;
+  config.display_scale = 2;
+  engine.SetConfig(config);
+  engine.SetSize(800, 600);
+  const double bars[] = {60000, 10, 12, 8,      11, 1,  120000, 10, 12,
+                         8,     11, 1,  240000, 10, 12, 8,      11, 1};
+  assert(engine.SetHistory(bars, std::size(bars)) == UpdateStatus::kApplied);
+  engine.FitContent();
+  const double group[] = {60000, 10, 120000, 9,  255, 0.2, 1, 3, 11,
+                          60000, 10, 120000, 11, 255, 0.2, 1, 3, 11,
+                          60000, 10, 120000, 10, 255, 1,   1, 0, 11};
+  assert(engine.SetDrawings(group, std::size(group)));
+  const double markers[] = {120000, 0, 240000, 1};
+  assert(engine.SetMarkerAnchors(markers, std::size(markers)));
+  const auto frame = engine.Snapshot();
+  const auto plot = frame->plot;
+  const auto y = internal::ProjectValueY(plot, 9, frame->visible_y_min,
+                                         frame->visible_y_max);
+  assert(frame->marker_points && frame->marker_points->size() == 2);
+  const auto x = frame->marker_points->front().x;
+  const auto end = frame->marker_points->back().x;
+  assert(engine.SelectDrawing(x, y) == 1);
+  assert(engine.SelectDrawing(plot.right + 5, y) == -1);
+  assert(engine.BeginDrawingDrag(x, y));
+  assert(engine.MoveDrawing(end, y + 20));
+  const auto last_preview = engine.Snapshot();
+  const auto change = engine.EndDrawingDrag(true);
+  assert(ContentOf(*engine.Snapshot()) != ContentOf(*last_preview));
+  assert(ContentOf(*engine.Snapshot()) == ContentOf(*frame));
+  assert(change.linked && change.part == 2 && change.dt == 120000);
+  const auto stop = change.Apply({60000, 10, 120000, 9, {}, 1, 3, true, 1});
+  const auto target = change.Apply({60000, 10, 120000, 11, {}, 1, 3, true, 1});
+  assert(stop.end == 240000 && stop.second < 9);
+  assert(target.end == 240000 && target.second == 11);
+  assert(!engine.BeginDrawingDrag(plot.right + 1, y));
+}
+
+void TestNativeStudies() {
+  RendererCapabilities caps;
+  caps.strokes = true;
+  caps.palette_rects = true;
+  ChartEngine engine(caps);
+  engine.SetSize(440, 300);
+  const double bars[] = {1000, 10, 10, 10,   10, 1,  2000, 20, 20,
+                         20,   20, 3,  3000, 14, 20, 10,   16, 0};
+  assert(engine.SetHistory(bars, std::size(bars)) == UpdateStatus::kApplied);
+  engine.FitContent();
+  const double descriptors[] = {1000, 2, 4000, 0,  255, 1,    2, 6, 0,
+                                0,    2, 0,    40, 255, 0.74, 1, 7, 16711680};
+  assert(engine.SetDrawings(descriptors, std::size(descriptors)));
+  const auto frame = engine.Snapshot();
+  const auto& geometry = *frame->content_geometry;
+  const auto batch = [&](PrimitiveKind kind) -> const DrawBatch& {
+    const auto it = std::find_if(
+        geometry.batches.begin(), geometry.batches.end(),
+        [kind](const DrawBatch& b) {
+          return b.kind == kind && b.first.z == 1 && b.first.x == 0;
+        });
+    assert(it != geometry.batches.end());
+    return *it;
+  };
+  const auto& stroke = batch(PrimitiveKind::kStroke);
+  const auto& rects = batch(PrimitiveKind::kPaletteRect);
+  assert(stroke.first_float > rects.first_float && rects.count == 2);
+  const auto& data = geometry.data;
+  ExpectNear(data[stroke.first_float + 3],
+             internal::ProjectValueY(frame->plot, 17.5, frame->visible_y_min,
+                                     frame->visible_y_max),
+             kFloatGeometryTolerance);
+  assert(data[rects.first_float + 4] == 0 && data[rects.first_float + 9] == 1);
+  const float first_width =
+      data[rects.first_float + 2] - data[rects.first_float];
+  const float second_width =
+      data[rects.first_float + 7] - data[rects.first_float + 5];
+  ExpectNear(second_width, 3 * first_width, 0.5);
+  const double invalid[] = {0, 0, 0, 40, 255, 1, 1, 7, 0};
+  assert(!engine.SetDrawings(invalid, std::size(invalid)));
+  assert(engine.Snapshot() == frame);
+  engine.SetCrosshair(true, 110, 90);
+  assert(engine.Snapshot()->content_geometry == frame->content_geometry);
+  engine.SetCrosshair(false, 0, 0);
+  const double next[] = {3000, 14, 20, 10, 12, 4};
+  assert(engine.UpdateCandle(next, std::size(next)) == UpdateStatus::kApplied);
+  const auto updated = engine.Snapshot();
+  assert(ContentOf(*updated) != data);
+  // Replacing the live candle must not double count the previous volume.
+  const double replacement[] = {3000, 14, 20, 10, 16, 0};
+  assert(engine.UpdateCandle(replacement, std::size(replacement)) ==
+         UpdateStatus::kApplied);
+  assert(ContentOf(*engine.Snapshot()) == data);
+  assert(engine.SetDrawings(nullptr, 0));
+  assert(ContentOf(*engine.Snapshot()).size() < data.size());
+}
+
+void TestDrawingBatches() {
+  for (const bool rects : {false, true}) {
+    for (const bool strokes : {false, true}) {
+      RendererCapabilities caps;
+      caps.palette_rects = rects;
+      caps.strokes = strokes;
+      caps.candles = true;
+      ChartEngine engine(caps);
+      engine.SetSize(440, 300);
+      const double bars[] = {1000, 10, 14, 9, 12, 1, 2000, 12, 16, 11, 15, 1};
+      assert(engine.SetHistory(bars, std::size(bars)) ==
+             UpdateStatus::kApplied);
+      engine.FitContent();
+      const auto base = engine.Snapshot()->content_geometry->triangle_floats;
+      std::vector<double> shapes;
+      for (int kind = 0; kind < 6; ++kind) {
+        shapes.insert(shapes.end(), {1000, 11, 2000, 13, 255, 0.5, 2,
+                                     static_cast<double>(kind), 1});
+      }
+      assert(engine.SetDrawings(shapes.data(), shapes.size()));
+      const auto frame = engine.Snapshot();
+      const auto& geometry = *frame->content_geometry;
+      size_t segments = 0;
+      size_t offset = 0;
+      for (const auto& batch : geometry.batches) {
+        assert(batch.first_float == offset);
+        offset += batch.count * PrimitiveStride(batch.kind);
+        if (batch.kind == PrimitiveKind::kStroke) {
+          segments += batch.count;
+          assert(batch.stroke.x == 1 && batch.stroke.y == 0);
+        }
+      }
+      assert(offset == geometry.data.size());
+      assert(segments == (strokes ? 3 : 0));
+      assert((geometry.triangle_floats == base) == (rects && strokes));
+    }
+  }
+}
+
+void TestDenseVwapReuse() {
+  RendererCapabilities caps;
+  caps.strokes = true;
+  ChartEngine engine(caps);
+  engine.SetSize(220, 300);
+  std::vector<double> bars;
+  for (int i = 1; i <= 2000; ++i) {
+    const double price = 10 + i % 13;
+    bars.insert(bars.end(), {i * 1000.0, price, 23, 9, price, 1});
+  }
+  assert(engine.SetHistory(bars.data(), bars.size()) == UpdateStatus::kApplied);
+  engine.FitContent();
+  const double study[] = {1000, 2, 2000000, 0, 255, 1, 2, 6, 0};
+  const auto fresh = [&]() {
+    assert(engine.SetDrawings(nullptr, 0));
+    assert(engine.SetDrawings(study, std::size(study)));
+    return engine.Snapshot();
+  };
+  assert(engine.SetDrawings(study, std::size(study)));
+  const auto start = engine.Snapshot();
+  assert(start->last_visible_index - start->first_visible_index > 1000);
+  assert(engine.ScaleYAt(10, 100));
+  const auto scaled = engine.Snapshot();
+  assert(ContentOf(*scaled) == ContentOf(*fresh()));
+  const double update[] = {2000000, 15, 23, 9, 21, 4};
+  assert(engine.UpdateCandle(update, std::size(update)) ==
+         UpdateStatus::kApplied);
+  const auto changed = engine.Snapshot();
+  assert(ContentOf(*changed) == ContentOf(*fresh()));
+}
+
+void TestChartTools() {
+  ChartEngine engine;
+  ChartConfig config;
+  config.logarithmic = true;
+  config.pan_y = true;
+  config.y_scale_margin_top = 0;
+  config.y_scale_margin_bottom = 0;
+  config.right_padding = 4;
+  engine.SetConfig(config);
+  engine.SetSize(440, 320);
+  const double bars[] = {60000, 10,  20, 10,     15,  1,   120000, 20,  1000,
+                         20,    200, 2,  180000, 200, 400, 180,    300, 1};
+  assert(engine.SetHistory(bars, std::size(bars)) == UpdateStatus::kApplied);
+  engine.FitContent();
+  const auto frame = engine.Snapshot();
+  const auto plot = frame->plot;
+  assert(plot.logarithmic);
+  const float x = (plot.left + plot.right) / 2;
+  const float y = (plot.top + plot.bottom) / 2;
+  assert(std::abs(engine.PlotValueAt(x, y).value - 100) < 0.001);
+  assert(engine.PanY(20, false));
+  assert(engine.PlotValueAt(x, y).value > 100);
+  assert(engine.PanY(0, true));
+  assert(std::abs(engine.PlotValueAt(x, y).value - 100) < 0.001);
+  assert(engine.SetPriceLine({"stop", 100, "SL", "#abcdef", {}}));
+  assert(engine.SetLevelStyle("stop", 1));
+  assert(engine.PreviewLevel("stop", 100, 120, true));
+  assert(engine.PriceLineAt(0).price == 100);
+  assert(engine.Snapshot()->price_lines[0].price == 120);
+  assert(engine.PreviewLevel("stop", 100, 120, false));
+  assert(std::abs(engine.Snapshot()->price_lines[0].y - y) < 0.01f);
+  assert(engine.SetPriceLine({"stop", 101, "SL", "#abcdef", {}}));
+  assert(!engine.PreviewLevel("stop", 100, 90, true));
+  assert(engine.Snapshot()->price_lines[0].price == 101);
+  const auto before = engine.Snapshot()->content_geometry->data.size();
+  const double shapes[] = {60000,  15, 180000, 300, 255, 1, 2, 4, 1,
+                           120000, 51, 120000, 51,  111, 1, 1, 2, 0};
+  assert(engine.SetDrawings(shapes, std::size(shapes)));
+  assert(engine.Snapshot()->content_geometry->data.size() > before);
+  assert(!engine.SetDrawings(shapes, 5));
+  assert(engine.SetDrawings(nullptr, 0));
+  assert(engine.Snapshot()->content_geometry->data.size() == before);
+  const double trades[] = {60000,  1, 1, 0, 2, 60100,  15, 255, 1,
+                           60000,  1, 1, 0, 2, 60200,  16, 255, 1,
+                           120000, 0, 1, 1, 1, 120000, 0,  255, 2};
+  assert(engine.SetMarkerAnchors(trades, std::size(trades), 9));
+  const auto markers = engine.Snapshot();
+  assert(markers->marker_points && markers->marker_points->size() == 2);
+  assert(markers->marker_points->back().index == 1);
+  const double zero[] = {60000, 1, 10, 0, 2, 1, 120000, 1, 3, 1, 2, 1};
+  assert(engine.SetHistory(zero, std::size(zero)) == UpdateStatus::kApplied);
+  assert(!engine.Snapshot()->plot.logarithmic);
+}
+
+void TestMarkerAnchors(bool logical) {
+  ChartEngine engine;
+  ChartConfig config;
+  config.initial_visible_count = 10;
+  config.logical_spacing = logical;
+  engine.SetConfig(config);
+  engine.SetSize(440, 320);
+  const double bars[] = {60000, 10, 12, 8,      11, 1,  120000, 10, 12,
+                         8,     11, 1,  240000, 10, 12, 8,      11, 1};
+  const double markers[] = {60000, 0, 120000, 1, 180000, 0, 240000, 0};
+  assert(engine.SetMarkerAnchors(markers, std::size(markers)));
+  assert(!engine.Snapshot()->marker_points);
+  assert(engine.SetHistory(bars, std::size(bars)) == UpdateStatus::kApplied);
+  engine.FitContent();
+  const auto frame = engine.Snapshot();
+  const auto& points = *frame->marker_points;
+  assert(points.size() == 3);
+  assert(points[0].index == 0 && points[2].index == 3);
+  assert(points[0].x < points[1].x && points[1].x < points[2].x);
+  assert(points[0].y < points[1].y);
+  assert(points[0].y >= frame->plot.top + 11);
+  assert(engine.Navigate("setCrosshair", 125000, 10.25, "event", "center")
+             .status == NavigationStatus::kApplied);
+  const auto event = engine.Snapshot();
+  assert(event->selected_candle.timestamp == 120000 &&
+         event->crosshair_time == 125000 && event->crosshair_price == 10.25);
+  assert(event->content_geometry == frame->content_geometry);
+  assert(engine.Navigate("setCrosshair", 185000, 10.25, "event", "center")
+             .status == NavigationStatus::kGap);
+  engine.SetCrosshair(false, 0, 0);
+  assert(points[1].y <= frame->plot.bottom - 11);
+  ExpectNoRenderMutation(engine, [&] {
+    const double invalid[] = {120000, 1, 120000, 0};
+    assert(!engine.SetMarkerAnchors(invalid, std::size(invalid)));
+    assert(!engine.SetMarkerAnchors(markers, 3));
+    const double bad_flags[] = {60000, 1.5};
+    assert(!engine.SetMarkerAnchors(bad_flags, 2));
+  });
+  engine.Navigate("setCrosshair", 120000, 0, "exact", "center");
+  const auto pinned = engine.Snapshot();
+  assert(pinned->crosshair_visible);
+  assert(pinned->marker_points == frame->marker_points);
+  const double stacks[] = {60000, 2, 120000, 3, 240000, 2};
+  assert(engine.SetMarkerAnchors(stacks, std::size(stacks)));
+  const auto stacked = engine.Snapshot();
+  assert(stacked->marker_points->size() == 3);
+  assert(stacked->marker_points->front().x >= stacked->plot.left + 21);
+  assert(stacked->marker_points->back().x <= stacked->plot.right - 21);
+  assert(stacked->marker_points->front().y < stacked->marker_points->at(1).y);
+  const double scaled[] = {60000, 4, 4, 120000, 5, 1.5, 240000, 2, 2};
+  assert(engine.SetMarkerAnchors(scaled, std::size(scaled), 3));
+  const auto mixed = engine.Snapshot();
+  assert(mixed->marker_points->size() == 3);
+  assert(mixed->marker_points->front().y >= mixed->plot.top + 84);
+  assert(mixed->marker_points->front().x >= mixed->plot.left + 44);
+  assert(mixed->marker_points->at(1).y <= mixed->plot.bottom - 31.5f);
+  assert(mixed->marker_points->back().x <= mixed->plot.right - 42);
+  ExpectNoRenderMutation(engine, [&] {
+    const double bad[] = {60000, 4, 4.1};
+    assert(!engine.SetMarkerAnchors(bad, 3, 3));
+    assert(!engine.SetMarkerAnchors(scaled, 9, 0));
+  });
+  // Four horizontal images at 2x, and a fully expanded vertical stack.
+  const double extended[] = {60000,  18, 2, 0, 0, 60000,  0, 0, 0,
+                             240000, 85, 1, 1, 0, 240000, 0, 0, 0};
+  assert(engine.SetMarkerAnchors(extended, std::size(extended), 9));
+  const auto expanded = engine.Snapshot();
+  assert(expanded->marker_points->size() == 2);
+  assert(expanded->marker_points->front().x >= expanded->plot.left + 66);
+  assert(expanded->marker_points->back().y <= expanded->plot.bottom - 81);
+  ExpectNoRenderMutation(engine, [&] {
+    for (double flags : {6.0, 8.0, 14.0, 90.0}) {
+      const double invalid[] = {60000, flags, 1, 0, 0, 60000, 0, 0, 0};
+      assert(!engine.SetMarkerAnchors(invalid, std::size(invalid), 9));
+    }
+  });
+  const double wide[] = {60000, 2, 4, 120000, 2, 4, 240000, 2, 4};
+  assert(engine.SetMarkerAnchors(wide, std::size(wide), 3));
+  const auto dense = engine.Snapshot();
+  assert(!dense->marker_points->empty() && dense->marker_points->size() < 3);
+  config.allow_marker_overlap = true;
+  engine.SetConfig(config);
+  assert(engine.Snapshot()->marker_points->size() == 3);
+  // Same candle still produces one badge. Keep both of its execution points
+  // and the adjacent lower-priority stack even when their bounds intersect.
+  const double grouped[] = {60000,  2, 4, 0, 2, 60000,  10, 255, 1,
+                            60000,  2, 4, 0, 2, 60001,  11, 255, 1,
+                            120000, 2, 4, 1, 1, 120000, 0,  0,   0};
+  assert(engine.SetMarkerAnchors(grouped, std::size(grouped), 9));
+  const auto overlapping = engine.Snapshot();
+  assert(overlapping->marker_points->size() == 2);
+  assert(overlapping->marker_points->back().index == 1);
+  config.allow_marker_overlap = false;
+  engine.SetConfig(config);
+  assert(engine.Snapshot()->marker_points->size() == 1);
+  config.allow_marker_overlap = true;
+  engine.SetConfig(config);
+  engine.SetSize(120, 320);
+  assert(engine.Snapshot()->marker_points->empty());
+  assert(engine.SetMarkerAnchors(nullptr, 0));
+  assert(!engine.Snapshot()->marker_points);
+  assert(frame->marker_points->size() == 3);
+  assert(engine.SetMarkerAnchors(markers, std::size(markers)));
+  engine.ResetForReuse();
+  assert(engine.SetHistory(bars, std::size(bars)) == UpdateStatus::kApplied);
+  assert(!engine.Snapshot()->marker_points);
+}
+
+void TestUniformBadgeParity(bool logical) {
+  ChartEngine engine;
+  ChartConfig config;
+  config.initial_visible_count = 5000;
+  config.logical_spacing = logical;
+  config.display_scale = 2;
+  engine.SetConfig(config);
+  engine.SetSize(760, 520);
+  std::vector<double> bars;
+  std::vector<double> badges;
+  for (int i = 0; i < 5000; ++i) {
+    const double time = i * 60000.0;
+    const double price = 100.0 + (i % 23);
+    if (i % 29 != 1) {
+      bars.insert(bars.end(), {time, price, price + 1, price - 1, price, 1});
+    }
+    badges.insert(badges.end(), {time, static_cast<double>(i % 2), 1.25,
+                                 static_cast<double>(i), 0, time, 0, 0, 0});
+  }
+  assert(engine.SetHistory(bars.data(), bars.size()) == UpdateStatus::kApplied);
+  engine.FitContent();
+  assert(engine.SetMarkerAnchors(badges.data(), badges.size(), 9));
+  const auto fast = engine.Snapshot()->marker_points;
+  assert(fast && !fast->empty() && fast->size() < 5000);
+  // Change only a missing candle's priority to force general placement.
+  badges[9 + 4] = 2;
+  assert(engine.SetMarkerAnchors(badges.data(), badges.size(), 9));
+  const auto general = engine.Snapshot()->marker_points;
+  assert(general && general->size() == fast->size());
+  for (size_t i = 0; i < fast->size(); ++i) {
+    assert(fast->at(i).index == general->at(i).index);
+    assert(fast->at(i).x == general->at(i).x);
+    assert(fast->at(i).y == general->at(i).y);
+  }
+}
+
+void TestTimeNavigation(bool logical) {
+  using Status = NavigationStatus;
+  ChartEngine engine;
+  ChartConfig config;
+  config.initial_visible_count = 3;
+  config.logical_spacing = logical;
+  engine.SetConfig(config);
+  engine.SetSize(400, 300);
+  auto navigate = [&](const std::string& action, double time = 0,
+                      double bound = 0, const std::string& snap = "exact") {
+    return engine.Navigate(action, time, bound, snap, "center");
+  };
+  assert(navigate("getVisibleTimeRange").status == Status::kEmpty);
+  assert(!engine.PlotValueAt(10, 10).valid);
+  std::vector<double> history;
+  for (int i : {1, 2, 3, 4, 5, 16, 17, 18, 19, 20}) {
+    history.insert(history.end(), {60000.0 * i, 10, 12, 9, 11, 1});
+  }
+  assert(engine.SetHistory(history.data(), history.size()) ==
+         UpdateStatus::kApplied);
+  const auto live = navigate("getVisibleTimeRange");
+  ExpectNoRenderMutation(engine, [&] {
+    assert(navigate("setCrosshair", 180000).status == Status::kNotVisible);
+    assert(navigate("scrollToTime", 59999, 100, "nearest").status ==
+           Status::kBefore);
+    assert(navigate("scrollToTime", 1200001, 100, "previous").status ==
+           Status::kAfter);
+    assert(navigate("scrollToTime", 360000).status == Status::kGap);
+    assert(navigate("scrollToTime", 210000, 29999, "nearest").status ==
+           Status::kGap);
+    assert(navigate("setVisibleTimeRange", 0, 1).status == Status::kEmpty);
+    assert(navigate("setVisibleTimeRange", 3, 2).status == Status::kInvalid);
+  });
+  const auto target = navigate("scrollToTime", 210000, 30000, "nearest");
+  assert(target.status == Status::kApplied && target.first == 180000);
+  assert(navigate("scrollToTime", 239999, 60000, "previous").first == 180000);
+  const auto base = engine.Snapshot();
+  ExpectOverlayMutation(engine, [&] {
+    assert(navigate("setCrosshair", 180000).status == Status::kApplied);
+  });
+  const auto pinned = engine.Snapshot();
+  assert(pinned->content_geometry == base->content_geometry);
+  assert(pinned->crosshair_visible);
+  assert(pinned->selected_candle.timestamp == 180000);
+  ExpectNear(pinned->crosshair_price, 11);
+  ExpectNoRenderMutation(engine, [&] {
+    navigate("setCrosshair", 180000);
+    const auto hit =
+        engine.PlotValueAt(pinned->crosshair_x, pinned->crosshair_y);
+    assert(hit.valid && hit.bar_timestamp == 180000 && hit.timestamp == 180000);
+    ExpectNear(hit.value, 11, 0.0001);
+    assert(!engine.PlotValueAt(-1, pinned->crosshair_y).valid);
+  });
+  ExpectOverlayMutation(engine, [&] { navigate("clearCrosshair"); });
+  ExpectNoRenderMutation(engine, [&] { navigate("clearCrosshair"); });
+  const auto window = navigate("setVisibleTimeRange", 60000, 300000);
+  assert(window.first == 60000 && window.second == 300000);
+  ExpectNoRenderMutation(engine, [&] {
+    navigate("setVisibleTimeRange", window.first, window.second);
+  });
+  const auto gap = navigate("setVisibleTimeRange", 420000, 720000);
+  if (logical) {
+    assert(gap.status == Status::kGap);
+  } else {
+    assert(gap.first == 420000 && gap.second == 720000);
+    assert(!engine.Snapshot()->has_visible_candles);
+    const auto hit = engine.PlotValueAt(100, 100);
+    assert(hit.valid && hit.timestamp > gap.first && hit.bar_timestamp < 0);
+  }
+  assert(navigate("scrollToTime", 60000).second == 1);
+  const double older[] = {0, 10, 12, 9, 11, 1};
+  assert(engine.PrependHistory(older, 6) == UpdateStatus::kApplied);
+  assert(navigate("setCrosshair", 60000).status == Status::kApplied);
+  assert(engine.Snapshot()->selected_candle.timestamp == 60000);
+  assert(engine.ScrollToRealTime(1));
+  const auto restored = navigate("getVisibleTimeRange");
+  assert(restored.second == live.second);
+  assert(!engine.Snapshot()->crosshair_visible);
+  if (logical) {
+    config.right_padding = 20;
+    engine.SetConfig(config);
+    engine.ZoomAtRightEdge(100);
+    assert(navigate("getVisibleTimeRange").status == Status::kGap);
+    const auto empty = engine.Snapshot();
+    assert(!empty->has_visible_candles);
+    assert(empty->first_visible_index == history.size() / 6 + 1);
+    assert(empty->last_visible_index + 1 == empty->first_visible_index);
+    assert(navigate("scrollToTime", 1200000).status == Status::kApplied);
+    const auto visible = navigate("getVisibleTimeRange");
+    assert(visible.status == Status::kApplied && visible.second == 1200000);
+  }
+  config.crosshair_enabled = false;
+  engine.SetConfig(config);
+  assert(navigate("setCrosshair", 1200000).status == Status::kDisabled);
+}
 
 void TestViewportAndOverlayMutationContract() {
   ChartEngine engine;
@@ -541,6 +1068,18 @@ void TestCrosshairOnlySnapshotReusesContent() {
 }  // namespace
 
 void RunEventsTests() {
+  TestDrawingEditing();
+  TestGroupedDrawingEditing();
+  TestNativeStudies();
+  TestDrawingBatches();
+  TestDenseVwapReuse();
+  TestChartTools();
+  TestMarkerAnchors(true);
+  TestMarkerAnchors(false);
+  TestUniformBadgeParity(false);
+  TestUniformBadgeParity(true);
+  TestTimeNavigation(false);
+  TestTimeNavigation(true);
   TestViewportAndOverlayMutationContract();
   TestCrosshairUsesAutoscaleInverse();
   TestYAxisScaleDirectionLimitsAndCrosshair();

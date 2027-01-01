@@ -70,13 +70,20 @@ export function compare(expected: PNG, actual: PNG) {
   return { changed, maximum, diff };
 }
 
+function goldenDirectory(platform: string, out: string) {
+  // Core Text rasterizes a few glyphs differently across simulator runtimes.
+  const ios27 =
+    platform === 'ios' && readFileSync(join(out, 'ios-major'), 'utf8') === '27';
+  return join('tools/visual/goldens', ios27 ? 'ios-27' : platform);
+}
+
 export function checkFrames(
   platform: string,
   out: string,
   frames: { name: string; width: number; height: number }[],
   record: boolean
 ) {
-  const golden = join('tools/visual/goldens', platform);
+  const golden = goldenDirectory(platform, out);
   const errors = [];
   let previous: PNG | undefined;
   for (const { name, width, height } of frames) {

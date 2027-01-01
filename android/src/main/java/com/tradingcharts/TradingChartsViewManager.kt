@@ -30,6 +30,39 @@ class TradingChartsViewManager :
     view.setConfigJson(value)
   }
 
+  @ReactProp(name = "drawingsJson")
+  override fun setDrawingsJson(view: TradingChartsView, value: String?) =
+      view.setDrawingsJson(value)
+
+  @ReactProp(name = "priceLineRulesJson")
+  override fun setPriceLineRulesJson(view: TradingChartsView, value: String?) =
+      view.setPriceLineRulesJson(value)
+
+  @ReactProp(name = "markersJson")
+  override fun setMarkersJson(view: TradingChartsView, value: String?) {
+    view.setMarkersJson(value)
+  }
+
+  @ReactProp(name = "suppressSelectionEvents")
+  override fun setSuppressSelectionEvents(view: TradingChartsView, value: Boolean) {
+    view.suppressSelectionEvents = value
+  }
+
+  @ReactProp(name = "suppressPriceScaleEvents")
+  override fun setSuppressPriceScaleEvents(view: TradingChartsView, value: Boolean) {
+    view.suppressPriceScaleEvents = value
+  }
+
+  @ReactProp(name = "markerPressEnabled")
+  override fun setMarkerPressEnabled(view: TradingChartsView, value: Boolean) {
+    view.markerPressEnabled = value
+  }
+
+  @ReactProp(name = "plotPressEnabled")
+  override fun setPlotPressEnabled(view: TradingChartsView, value: Boolean) {
+    view.plotPressEnabled = value
+  }
+
   @ReactProp(name = "yAxisPressEnabled")
   override fun setYAxisPressEnabled(view: TradingChartsView, value: Boolean) {
     view.setYAxisPressEnabled(value)

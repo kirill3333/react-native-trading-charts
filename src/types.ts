@@ -1,6 +1,9 @@
 import { type ViewProps } from 'react-native';
 import {
+  type DrawingNativeEvent,
   type PaneResizeNativeEvent,
+  type PriceLineNativeEvent,
+  type PlotPressNativeEvent,
   type PriceScaleChangeNativeEvent,
   type ScaleChangeNativeEvent,
   type VisibleRangeChangeNativeEvent,
@@ -23,6 +26,51 @@ export type TradeEvent = {
   price: number;
   size?: number;
 };
+
+export type ChartAnchor = Readonly<{ timestamp: number; value: number }>;
+/** Calculated from the main OHLCV history. Times are inclusive Unix milliseconds. */
+export type RangeStudies = Readonly<{
+  anchoredVwap?: Readonly<{
+    from: number;
+    /** Omit to include future live bars. */
+    to?: number;
+    source?: 'hlc3' | 'hl2' | 'close';
+    color?: string;
+    width?: number;
+  }>;
+  volumeProfile?: Readonly<{
+    /** Omit to follow visible candles. */
+    range?: TimeRange;
+    bins?: number;
+    widthPercent?: number;
+    opacity?: number;
+    color?: string;
+    pocColor?: string;
+  }>;
+}>;
+
+export type DrawingInteractionEvent = DrawingNativeEvent;
+
+export type ChartDrawing = Readonly<{
+  /** Positive 32-bit id. Parts sharing an id move and undo together. */
+  id?: number;
+  locked?: boolean;
+  type: 'segment' | 'ray' | 'vertical' | 'zone' | 'ruler' | 'horizontal';
+  from: ChartAnchor;
+  to?: ChartAnchor;
+  color?: string;
+  opacity?: number;
+  width?: number;
+  handles?: boolean;
+}>;
+
+export type PriceLineRule = Readonly<{
+  id: string;
+  draggable?: boolean;
+  tickSize?: number;
+  style?: 'solid' | 'dashed' | 'dotted';
+}>;
+export type PriceLineInteractionEvent = PriceLineNativeEvent;
 
 export type PriceLineOptions = Readonly<{
   id: string;
@@ -590,6 +638,30 @@ export type ChartPulseDotAppearance = {
   haloRadius?: number;
 };
 
+export type PriceMarkerLine = {
+  visible?: boolean;
+  style?: 'solid' | 'dashed' | 'dotted';
+  /** Positive width in points or dp. Omit for a one-physical-pixel hairline. */
+  width?: number;
+  opacity?: number;
+  /** Fixed color, overriding directional or per-level colors. */
+  color?: string;
+};
+export type PriceMarkerPlacement = {
+  position?: 'axis' | 'left' | 'right';
+  /** Distance from the chosen plot edge, in points/dp. */
+  inset?: number;
+};
+export type PriceMarkerTitle = {
+  visible?: boolean;
+  align?: 'left' | 'center' | 'right';
+  color?: string;
+};
+type ResolvedMarkerLine = PriceMarkerLine &
+  Required<Pick<PriceMarkerLine, 'style' | 'visible' | 'opacity'>>;
+type ResolvedMarkerTitle = PriceMarkerTitle &
+  Required<Pick<PriceMarkerTitle, 'visible' | 'align'>>;
+
 export type ChartAppearance = {
   backgroundColor?: string;
   grid?: {
@@ -628,14 +700,20 @@ export type ChartAppearance = {
     backgroundColor?: string;
   };
   currentPrice?: {
-    line?: {
+    title?: PriceMarkerTitle & { text?: string };
+    line?: PriceMarkerLine & {
       upColor?: string;
       downColor?: string;
     };
-    label?: ChartDirectionalBadgeStyle;
+    label?: ChartDirectionalBadgeStyle & PriceMarkerPlacement;
   };
   priceLines?: {
-    label?: {
+    /** Keep off-screen badges and captions at the nearest Y edge. Defaults to false. */
+    pinToEdge?: boolean;
+    line?: PriceMarkerLine;
+    title?: PriceMarkerTitle;
+    label?: PriceMarkerPlacement & {
+      visible?: boolean;
       border?: Pick<ChartBorderStyle, 'radius'>;
     };
   };
@@ -725,6 +803,7 @@ export type ChartFormatters = {
 };
 
 export type XAxisOptions = {
+  rightPadding?: number;
   visible?: boolean;
   height?: number;
   locale?: string;
@@ -739,6 +818,8 @@ export type PriceScaleMargins = {
 };
 
 export type YAxisOptions = {
+  scaleMode?: 'linear' | 'log' | 'percentage';
+  referencePrice?: number;
   visible?: boolean;
   width?: number;
   defaultScale?: number;
@@ -747,6 +828,7 @@ export type YAxisOptions = {
 };
 
 export type GestureOptions = {
+  panY?: boolean;
   pan?: boolean;
   zoom?: boolean;
   yAxisScale?: boolean;
@@ -786,6 +868,11 @@ export type CrosshairTooltipField =
   | 'volume';
 
 export type CrosshairOptions = {
+  activation?: 'tap' | 'longPress' | 'both' | 'manual';
+  snap?: 'bar' | 'close' | 'ohlc' | 'free';
+  /** Lift the cursor above the finger in pt/dp. */
+  offsetY?: number;
+  haptics?: boolean;
   enabled?: boolean;
   showTooltip?: boolean;
   showTooltipHeader?: boolean;
@@ -806,6 +893,55 @@ export type PaneResizeEvent = PaneResizeNativeEvent;
 export type PriceScaleChangeEvent = PriceScaleChangeNativeEvent;
 
 export type YAxisPressEvent = YAxisPressNativeEvent;
+export type ChartMarker = Readonly<{
+  id: string;
+  /** Exact opening timestamp of a main-series candle, in milliseconds. */
+  timestamp: number;
+  /** Original execution time within this candle, in milliseconds. */
+  eventTime?: number;
+  /** Execution price for the point drawn independently of the badge. */
+  price?: number;
+  /** Higher values win when adjacent badges cannot both fit. */
+  priority?: number;
+  position?: 'above' | 'below' | 'vertical';
+  /** A short label or emoji. The group count replaces it for coincident events. */
+  label?: string;
+  /** Opaque #RRGGBB background or avatar border. */
+  color?: string;
+  /** Opaque #RRGGBB outline. Defaults to the original dark edge and avatar ring. */
+  borderColor?: string;
+  /** Diameter multiplier from 0.75 to 4. Default 1 means 22 pt/dp. */
+  scale?: number;
+  /** Direction from the first avatar towards the remaining events. Defaults to right. */
+  stackDirection?: 'right' | 'up' | 'down';
+  /** Overrides markerStackSize for the group on its highest-priority marker (first wins ties). */
+  stackSize?: number | null;
+  /** Inline PNG up to 128 × 128. */
+  image?: string;
+}>;
+
+export type MarkerPressEvent = Readonly<{
+  timestamp: number;
+  ids: readonly string[];
+}>;
+
+export type PlotPressEvent = Omit<
+  PlotPressNativeEvent,
+  'timestamp' | 'barTimestamp'
+> &
+  Readonly<{
+    timestamp: number | null;
+    barTimestamp: number | null;
+  }>;
+export type TimeRange = Readonly<{ from: number; to: number }>;
+export type TimeTarget = { timestamp: number } & (
+  | { snap?: 'exact'; maxDistanceMs?: never }
+  | { snap: 'nearest' | 'previous'; maxDistanceMs: number }
+);
+export type TimeResult =
+  | { status: 'applied'; timestamp: number; clamped: boolean }
+  | { status: 'outsideData'; side: 'before' | 'after' }
+  | { status: 'empty' | 'gap' };
 
 export type TradingChartsViewProps = ViewProps & {
   chartId: string;
@@ -832,6 +968,19 @@ export type TradingChartsViewProps = ViewProps & {
   onPaneResize?: (event: PaneResizeEvent) => void;
   onPriceScaleChange?: (event: PriceScaleChangeEvent) => void;
   onYAxisPress?: (event: YAxisPressEvent) => void;
+  markers?: readonly ChartMarker[];
+  /** Positive image limit per candle, or null for all. Omit to preview two distinct images. */
+  markerStackSize?: number | null;
+  /** Draw overlapping candle badges in time order. Defaults to false. */
+  allowMarkerOverlap?: boolean;
+  drawings?: readonly ChartDrawing[];
+  selectedDrawingId?: number;
+  onDrawingInteraction?: (event: DrawingInteractionEvent) => void;
+  rangeStudies?: RangeStudies;
+  priceLineRules?: readonly PriceLineRule[];
+  onPriceLineInteraction?: (event: PriceLineInteractionEvent) => void;
+  onMarkerPress?: (event: MarkerPressEvent) => void;
+  onPlotPress?: (event: PlotPressEvent) => void;
   onSelectedCandleChange?: (
     candle: OhlcCandle | null,
     seriesValues: ReadonlyArray<CrosshairSeriesValue>
@@ -854,6 +1003,7 @@ export type ResolvedChartConfig = {
   panes: ResolvedChartPaneOptions[];
   additionalSeries: ResolvedAdditionalChartSeriesOptions[];
   panesResizable: boolean;
+  allowMarkerOverlap: boolean;
   theme: Required<ChartTheme>;
   appearance: ResolvedChartAppearance;
   formatters: ResolvedChartFormatters;
@@ -979,8 +1129,9 @@ export type ResolvedChartAppearance = {
     backgroundColor: string;
   };
   currentPrice: {
-    line: { upColor: string; downColor: string };
-    label: {
+    line: ResolvedMarkerLine & { upColor: string; downColor: string };
+    title: ResolvedMarkerTitle & { text: string };
+    label: Required<PriceMarkerPlacement> & {
       upBackgroundColor: string;
       downBackgroundColor: string;
       text: ResolvedChartTextStyle;
@@ -988,7 +1139,11 @@ export type ResolvedChartAppearance = {
     };
   };
   priceLines: {
-    label: {
+    pinToEdge: boolean;
+    line: ResolvedMarkerLine;
+    title: ResolvedMarkerTitle;
+    label: Required<PriceMarkerPlacement> & {
+      visible: boolean;
       border: Pick<ResolvedChartBorderStyle, 'radius'>;
     };
   };

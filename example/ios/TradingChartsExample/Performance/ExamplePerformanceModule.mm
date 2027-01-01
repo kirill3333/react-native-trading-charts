@@ -7,10 +7,29 @@
 
 #import "TradingChartsExample-Swift.h"
 
+#if TARGET_OS_SIMULATOR
 @interface ExamplePresentationSource : NSObject <PerformancePresentationSource>
+#else
+@interface ExamplePresentationSource : NSObject <MetalBenchmarkSource>
+@property(nonatomic, weak) TCChartHostView *chart;
+#endif
 @end
 
 @implementation ExamplePresentationSource
+#if !TARGET_OS_SIMULATOR
+- (UIView *)makeChart:(CGRect)frame {
+  TCChartHostView *host = [[TCChartHostView alloc] initWithFrame:frame];
+  self.chart = host;
+  return host;
+}
+- (void)configure:(NSString *)name json:(NSString *)json history:(NSArray<NSNumber *> *)history {
+  self.chart.diagnosticsChartId = name;
+  [self.chart applyConfigJson:json];
+  [self.chart applyHistory:history];
+}
+- (void)update:(NSArray<NSNumber *> *)candle { [self.chart applyCandle:candle]; }
+- (NSDictionary *)pipelineMetrics { return self.chart.diagnosticsPipelines; }
+#endif
 - (NSString *)observe:(NSString *)chartId
                 frame:(void (^)(double))frame
            completion:(void (^)(double, NSInteger, NSInteger, NSInteger, NSInteger, NSInteger, NSInteger))completion

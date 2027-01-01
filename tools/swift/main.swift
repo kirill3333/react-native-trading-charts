@@ -171,7 +171,60 @@ final class BufferOwnershipTests: XCTestCase {
   }
 }
 
+final class ShaderDataTests: XCTestCase {
+  func testEmbeddedLibraryAndFallbackMatch() throws {
+    let bytes = try XCTUnwrap(ChartShaderData.verified())
+    XCTAssertTrue(bytes.starts(with: "MTLB".utf8))
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../ios/TradingChartsShaders.metal")
+    XCTAssertEqual(TradingChartsCompiledShaders.source, try String(contentsOf: url, encoding: .utf8))
+  }
+
+  func testStaleOrCorruptLibraryIsRejected() {
+    XCTAssertNil(ChartShaderData.verified(source: TradingChartsCompiledShaders.source + " "))
+    XCTAssertNil(ChartShaderData.verified(resource: "missing"))
+    XCTAssertNil(ChartShaderData.verified(libraryDigest: "invalid"))
+    XCTAssertNil(ChartShaderData.verified(sourceDigest: "invalid"))
+  }
+}
+
 final class FrameSchedulingTests: XCTestCase {
+  func testFailedCommandRetriesOncePerRevisionOrResume() {
+    let state = ChartFrameFlightState()
+    state.submit(revision: 40)
+    let first = state.recordSubmission()
+    XCTAssertTrue(state.shouldRetryCommand(first))
+    state.submit(revision: 40)
+    XCTAssertFalse(state.shouldRetryCommand(state.recordSubmission()))
+    state.submit(revision: 41)
+    XCTAssertTrue(state.shouldRetryCommand(state.recordSubmission()))
+    state.resetDrawableRetry()
+    XCTAssertTrue(state.shouldRetryCommand(state.recordSubmission()))
+  }
+
+  func testDiscardAndErrorShareOneRetry() {
+    let state = ChartFrameFlightState()
+    state.submit(revision: 5)
+    let token = state.recordSubmission()
+    XCTAssertTrue(state.shouldRetryCommand(token))
+    XCTAssertFalse(state.shouldRetryCommand(token))
+    XCTAssertFalse(state.shouldRetryCommand(state.recordSubmission()))
+  }
+
+  func testObsoleteCompletionCannotConsumeRetry() {
+    let state = ChartFrameFlightState()
+    state.submit(revision: 1)
+    let old = state.recordSubmission()
+    let latest = state.recordSubmission()
+    XCTAssertFalse(state.shouldRetryCommand(old))
+    state.submit(revision: 2)
+    XCTAssertFalse(state.shouldRetryCommand(latest))
+    let beforeResume = state.recordSubmission()
+    state.resetDrawableRetry()
+    XCTAssertFalse(state.shouldRetryCommand(beforeResume))
+    XCTAssertTrue(state.shouldRetryCommand(state.recordSubmission()))
+  }
+
   func testCompletionSchedulesLatestDeferredFrameOnce() {
     let state = ChartFrameFlightState()
     var latestRevision: UInt64 = 0
@@ -327,6 +380,7 @@ final class PriceScaleChangeTests: XCTestCase {
 }
 
 let suite = XCTestSuite(name: "Metal buffer ownership and scheduling")
+suite.addTest(ShaderDataTests.defaultTestSuite)
 suite.addTest(BufferOwnershipTests.defaultTestSuite)
 suite.addTest(FrameSchedulingTests.defaultTestSuite)
 suite.addTest(PriceScaleChangeTests.defaultTestSuite)
@@ -335,7 +389,7 @@ suite.addTest(LegendRegistryTests.defaultTestSuite)
 suite.addTest(PriceLineOrderTests.defaultTestSuite)
 suite.addTest(ChartGlyphAtlasTests.defaultTestSuite)
 suite.run()
-guard let result = suite.testRun, result.executionCount == 29 else {
-  fatalError("Expected all 29 regression tests to run")
+guard let result = suite.testRun, result.executionCount == 36 else {
+  fatalError("Expected all 36 regression tests to run")
 }
 exit(result.hasSucceeded ? 0 : 1)

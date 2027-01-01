@@ -1,5 +1,6 @@
 package com.tradingcharts
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -12,6 +13,32 @@ class ChartGestureHitTestTest {
           pane("rsi", 481f, 560f),
           pane("macd", 561f, 640f),
       )
+
+  @Test
+  fun handledAxisTapWinsEvenWhenTheMarkerHitAreaOverlaps() {
+    dispatchChartTap(
+        tryAxis = { true },
+        tryMarker = { error("Marker must not receive an axis tap") },
+    ) { error("Axis tap must not reach the plot or crosshair") }
+  }
+
+  @Test
+  fun unhandledAxisTapTriesTheMarkerBeforePlotSelection() {
+    val calls = mutableListOf<String>()
+    for (markerHit in listOf(true, false)) {
+      dispatchChartTap(
+          tryAxis = {
+            calls.add("axis")
+            false
+          },
+          tryMarker = {
+            calls.add("marker")
+            markerHit
+          },
+      ) { calls.add("plot") }
+    }
+    assertEquals(listOf("axis", "marker", "axis", "marker", "plot"), calls)
+  }
 
   @Test
   fun crosshairCanStartInEveryPaneIncludingWhenItsAxisIsHidden() {

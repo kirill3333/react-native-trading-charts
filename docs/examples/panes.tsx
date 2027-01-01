@@ -36,6 +36,12 @@ const panes: ChartPaneOptions[] = [
       valueFormat: { type: 'volume', precision: 1 },
     },
   },
+  {
+    paneId: 'rsi',
+    heightWeight: 1,
+    minHeight: 64,
+    priceScale: { priceScaleId: 'rsi' },
+  },
 ];
 
 export function Example() {
@@ -48,7 +54,14 @@ export function Example() {
       style={{ height: 480 }}
       chartId={chartId}
       panes={panes}
-      panesResizable
+      onPaneResize={(event) => {
+        if (event.finished) {
+          console.log({
+            [event.firstPaneId]: event.firstHeightWeight,
+            [event.secondPaneId]: event.secondHeightWeight,
+          });
+        }
+      }}
       additionalSeries={[
         {
           seriesId: 'volume',
@@ -56,6 +69,13 @@ export function Example() {
           paneId: 'volume',
           priceScaleId: 'volume',
           source: { type: 'ohlcvVolume', seriesId: 'main' },
+        },
+        {
+          seriesId: 'rsi-14',
+          type: 'line',
+          paneId: 'rsi',
+          priceScaleId: 'rsi',
+          source: { type: 'ohlcvRsi', seriesId: 'main', period: 14 },
         },
       ]}
     />

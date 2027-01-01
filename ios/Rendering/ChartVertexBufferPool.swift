@@ -81,6 +81,8 @@ final class ChartFrameFlightState {
   private var waitingForCapacity = false
   private var requestedRevision: UInt64?
   private var canRetryDrawable = true
+  private var canRetryCommand = true
+  private var latestSubmission: UInt64 = 0
   var onNeedsFrame: (() -> Void)?
 
   func submit(revision: UInt64) {
@@ -94,6 +96,22 @@ final class ChartFrameFlightState {
   func resetDrawableRetry() {
     precondition(Thread.isMainThread)
     canRetryDrawable = true
+    canRetryCommand = true
+    latestSubmission &+= 1
+  }
+
+  func recordSubmission() -> UInt64 {
+    precondition(Thread.isMainThread)
+    latestSubmission &+= 1
+    return latestSubmission
+  }
+
+  /// Ignore completions superseded by another frame, revision or lifecycle reset.
+  func shouldRetryCommand(_ submission: UInt64) -> Bool {
+    precondition(Thread.isMainThread)
+    guard submission == latestSubmission, canRetryCommand else { return false }
+    canRetryCommand = false
+    return true
   }
 
   func beginFrame() -> Bool {

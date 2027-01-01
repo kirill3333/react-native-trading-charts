@@ -1,10 +1,12 @@
 import { MaterialIcons } from '@react-native-vector-icons/material-icons/static';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useState, createContext, useContext } from 'react';
 import { Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { createThemedStyles } from '../../createThemedStyles';
 import { type AppThemeColors } from '../../theme';
 import { useAppTheme } from '../../themeContext';
+
+export const StudyEditorContext = createContext(false);
 
 type SettingsSectionProps = {
   children: ReactNode;
@@ -17,6 +19,8 @@ export function SettingsSection({ children, title }: SettingsSectionProps) {
   const [expanded, setExpanded] = useState(false);
   const [hasOpened, setHasOpened] = useState(false);
 
+  const editing = useContext(StudyEditorContext);
+  if (editing) return <View style={styles.card}>{children}</View>;
   const toggle = () => {
     if (expanded) Keyboard.dismiss();
     setHasOpened(true);

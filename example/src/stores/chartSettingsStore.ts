@@ -1,10 +1,17 @@
 import {
   type ChartLineStyle,
+  type CrosshairOptions,
+  type YAxisOptions,
+  type PriceMarkerLine,
+  type PriceMarkerPlacement,
+  type PriceMarkerTitle,
   type ChartBaselineAppearance,
   type ChartSeriesType,
   type OhlcValueSource,
 } from 'react-native-trading-charts';
-import { create } from 'zustand';
+import { defaultTools, type ToolSettings } from '../chartStudies';
+import { editableStore } from './editableStore';
+import { defaultMarkers, type MarkerSettings } from '../tradeMarkers';
 
 import { type AppThemeMode } from '../theme';
 
@@ -30,11 +37,52 @@ export type BollLineSettings = {
   gradientBottomColor: string;
 };
 
+export type PriceMarkerSettings = Required<PriceMarkerPlacement> & {
+  lineVisible: boolean;
+  style: NonNullable<PriceMarkerLine['style']>;
+  width?: number;
+  opacity: number;
+  lineColor?: string;
+  radius: number;
+  showTitle: boolean;
+  titleAlign: NonNullable<PriceMarkerTitle['align']>;
+  titleColor?: string;
+};
+const markerDefaults: PriceMarkerSettings = {
+  position: 'axis',
+  inset: 8,
+  lineVisible: true,
+  style: 'dashed',
+  opacity: 1,
+  radius: 0,
+  showTitle: true,
+  titleAlign: 'right',
+};
+
 export type ChartSettings = {
+  tools: ToolSettings;
+  replayDelay: number;
+  replayLookback: number;
+  dragLevels: boolean;
+  crosshairActivation: NonNullable<CrosshairOptions['activation']>;
+  crosshairSnap: NonNullable<CrosshairOptions['snap']>;
+  crosshairOffset: number;
+  crosshairHaptics: boolean;
+  compactTooltip: boolean;
+  scaleMode: NonNullable<YAxisOptions['scaleMode']>;
+  panY: boolean;
+  rightPadding: number;
+  currentMarker: PriceMarkerSettings;
+  levelMarker: PriceMarkerSettings;
+  currentPriceTitle: string;
+  levelShowPrice: boolean;
+  levelPinToEdge: boolean;
+  markers: MarkerSettings;
   smaLegendVisible: boolean;
   emaLegendVisible: boolean;
   bollLegendVisible: boolean;
   volumeLegendVisible: boolean;
+  rsiPeriod: number;
   rsiLegendVisible: boolean;
   williamsRLegendVisible: boolean;
   williamsRPeriod: number;
@@ -101,6 +149,8 @@ export type ChartSettings = {
   rsiTextColorOverride: string | null;
   rsiBandColorOverride: string | null;
   rsiLevelLineColorOverride: string | null;
+  vwapEnabled: boolean;
+  profileEnabled: boolean;
   smaEnabled: boolean;
   smaPeriod: number;
   smaValueSource: OhlcValueSource;
@@ -177,10 +227,29 @@ function indicatorLineDefaults(color: string): BollLineSettings {
 }
 
 export const DEFAULT_CHART_SETTINGS: ChartSettings = {
+  markers: defaultMarkers,
+  tools: defaultTools,
+  replayDelay: 700,
+  replayLookback: 30,
+  dragLevels: true,
+  crosshairActivation: 'both',
+  crosshairSnap: 'bar',
+  crosshairOffset: 0,
+  crosshairHaptics: false,
+  compactTooltip: false,
+  scaleMode: 'linear',
+  panY: false,
+  rightPadding: 2.5,
+  currentMarker: { ...markerDefaults, radius: 4, showTitle: false },
+  currentPriceTitle: 'Last',
+  levelMarker: { ...markerDefaults },
+  levelShowPrice: true,
+  levelPinToEdge: false,
   smaLegendVisible: true,
   emaLegendVisible: true,
   bollLegendVisible: true,
   volumeLegendVisible: true,
+  rsiPeriod: 14,
   rsiLegendVisible: true,
   williamsRLegendVisible: true,
   williamsRPeriod: 14,
@@ -246,6 +315,8 @@ export const DEFAULT_CHART_SETTINGS: ChartSettings = {
   rsiTextColorOverride: null,
   rsiBandColorOverride: null,
   rsiLevelLineColorOverride: null,
+  vwapEnabled: false,
+  profileEnabled: false,
   smaEnabled: false,
   smaPeriod: 20,
   smaValueSource: 'close',
@@ -316,9 +387,13 @@ type ChartSettingsStore = {
   resetSettings: () => void;
 };
 
-export const useChartSettingsStore = create<ChartSettingsStore>((set) => ({
-  settings: { ...DEFAULT_CHART_SETTINGS },
-  updateSettings: (patch) =>
-    set((state) => ({ settings: { ...state.settings, ...patch } })),
-  resetSettings: () => set({ settings: { ...DEFAULT_CHART_SETTINGS } }),
-}));
+export const chartSettings = editableStore<ChartSettingsStore>(
+  (set) => ({
+    settings: { ...DEFAULT_CHART_SETTINGS },
+    updateSettings: (patch) =>
+      set((state) => ({ settings: { ...state.settings, ...patch } })),
+    resetSettings: () => set({ settings: { ...DEFAULT_CHART_SETTINGS } }),
+  }),
+  ({ settings }) => ({ settings })
+);
+export const useChartSettingsStore = chartSettings.useStore;

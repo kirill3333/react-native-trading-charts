@@ -106,30 +106,36 @@ class TradingChartsModule(context: ReactApplicationContext) : NativeTradingChart
     TradingChartsRegistry.clearPriceLines(chartId)
   }
 
+  override fun navigate(
+      chartId: String,
+      action: String,
+      first: Double,
+      second: Double,
+      snap: String,
+      align: String,
+      promise: Promise,
+  ) {
+    resolveMounted(chartId, promise) { view ->
+      Arguments.fromArray(view.navigate(action, first, second, snap, align))
+    }
+  }
+
   override fun getPriceLines(chartId: String, promise: Promise) {
-    TradingChartsRegistry.getPriceLines(
-        chartId,
-        onSuccess = promise::resolve,
-        onError = {
-          promise.reject(
-              "E_CHART_NOT_MOUNTED",
-              "No mounted chart found for chartId '$chartId'",
-          )
-        },
-    )
+    resolveMounted(chartId, promise) { it.priceLinesJson() }
   }
 
   override fun getCandles(chartId: String, promise: Promise) {
-    TradingChartsRegistry.getCandles(
-        chartId,
-        onSuccess = { promise.resolve(Arguments.fromArray(it)) },
-        onError = {
-          promise.reject(
-              "E_CHART_NOT_MOUNTED",
-              "No mounted chart found for chartId '$chartId'",
-          )
-        },
-    )
+    resolveMounted(chartId, promise) { Arguments.fromArray(it.candles()) }
+  }
+
+  private fun resolveMounted(chartId: String, promise: Promise, read: (TradingChartsView) -> Any) {
+    TradingChartsRegistry.withMountedChart(chartId) { view ->
+      if (view == null) {
+        promise.reject("E_CHART_NOT_MOUNTED", "No mounted chart found for chartId '$chartId'")
+      } else {
+        promise.resolve(read(view))
+      }
+    }
   }
 
   override fun zoom(chartId: String, scale: Double) {

@@ -10,7 +10,6 @@ import {
 } from '@react-navigation/native-stack';
 
 import { SettingsScreen } from './components/settings/SettingsScreen';
-import { SyntheticSettingsScreen } from './components/settings/SyntheticSettingsScreen';
 import { ChartScreen } from './screens/ChartScreen';
 import { MarketsScreen } from './screens/MarketsScreen';
 import { SyntheticChartScreen } from './screens/SyntheticChartScreen';
@@ -40,17 +39,16 @@ const RootStack = createNativeStackNavigator({
     Main: {
       screens: {
         Markets: MarketsScreen,
-        Chart: ChartScreen,
-        SyntheticChart: SyntheticChartScreen,
+        Chart: { screen: ChartScreen, options: { orientation: 'default' } },
+        SyntheticChart: {
+          screen: SyntheticChartScreen,
+          options: { orientation: 'default' },
+        },
       },
     },
     Modals: {
       screenOptions: { presentation: 'modal' },
       screens: {
-        SyntheticSettings: {
-          screen: SyntheticSettingsScreen,
-          options: modalOptions,
-        },
         ChartSettings: {
           screen: SettingsScreen,
           options: modalOptions,

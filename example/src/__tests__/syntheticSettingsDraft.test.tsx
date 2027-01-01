@@ -72,6 +72,33 @@ describe('synthetic settings draft', () => {
     expect(form.draft.candleCount).toBe('1000');
   });
 
+  it('only starts a new Lab session when the activity draft changes and is applied', () => {
+    const initial = useSyntheticSettingsStore.getState();
+    const activity = {
+      ...initial.settings.activity,
+      market: 'Perps',
+      position: 'Short',
+      avatars: true,
+      trades: true,
+    } as const;
+    act(() => form.setDraft((current) => ({ ...current, activity })));
+    expect(form.changed).toBe(true);
+    expect(useSyntheticSettingsStore.getState()).toBe(initial);
+    act(() =>
+      form.setDraft((current) => ({
+        ...current,
+        activity: { ...initial.settings.activity },
+      }))
+    );
+    expect(form.changed).toBe(false);
+    act(() => form.setDraft((current) => ({ ...current, activity })));
+    act(() => form.apply());
+    expect(useSyntheticSettingsStore.getState()).toMatchObject({
+      settings: { activity },
+      revision: initial.revision + 1,
+    });
+  });
+
   it('blocks empty and invalid fields, including an inverted price range', () => {
     act(() => form.setDraft((current) => ({ ...current, intensity: '' })));
     expect(form.valid).toBe(false);

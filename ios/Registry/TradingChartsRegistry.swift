@@ -24,6 +24,8 @@ import Foundation
   func removePriceLine(_ id: String)
   func clearPriceLines()
   func priceLinesJson() -> String
+  @objc(navigate:first:second:snap:align:)
+  func navigate(_ action: String, first: Double, second: Double, snap: String, align: String) -> [NSNumber]
   func zoomByScale(_ scale: Double)
   func scrollChartToRealTime()
   func fitChartContent()
@@ -276,6 +278,20 @@ public final class TradingChartsRegistry: NSObject {
         }
       }
       append(.clearPriceLines, to: entry, chartId: chartId)
+    }
+  }
+
+  @objc(navigateForChart:action:first:second:snap:align:success:failure:)
+  public func navigate(
+    forChart chartId: String, action: String, first: Double, second: Double, snap: String, align: String,
+    success: @escaping ([NSNumber]) -> Void, failure: @escaping () -> Void
+  ) {
+    onMain { [self] in
+      guard let view = entry(for: chartId, create: false)?.view else {
+        failure()
+        return
+      }
+      success(view.navigate(action, first: first, second: second, snap: snap, align: align))
     }
   }
 

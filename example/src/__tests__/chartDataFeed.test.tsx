@@ -118,8 +118,6 @@ class FakeSocket {
 }
 
 async function flushQueries(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
   await new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
   });
@@ -128,6 +126,8 @@ async function flushQueries(): Promise<void> {
 describe('useChartDataFeed', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // Deliver query notifications before the next timer, even with a fast mock fetch.
+    notifyManager.setScheduler(queueMicrotask);
     notifyManager.setNotifyFunction((callback) => {
       act(callback);
     });

@@ -4,21 +4,17 @@ description: 'Match chart colors and text to your app, then style individual cha
 
 # Themes & appearance
 
-A chart often needs to match the rest of an app: its background, rising and falling colors, typography and labels. Start with `theme` to set the shared colors. Use `appearance` when one part of the chart needs a different treatment, such as a larger price label or a rounded tooltip.
+Set shared colors in `theme`. Override individual elements in `appearance`. For example, `appearance.tooltip.border` changes the tooltip without affecting axis badges.
 
-For example, a light screen can set a white background and dark axis text in `theme`, then give the tooltip a border through `appearance.tooltip`. An explicit appearance value overrides the corresponding theme color; other parts keep their theme defaults.
-
-Colors use `#RRGGBB` or `#RRGGBBAA`, where the final two digits set alpha. The tables below list the shared colors and the parts you can style separately.
+Use `#RRGGBB` or `#RRGGBBAA` for chart colors. The last two digits set alpha. [Candle markers](/docs/candle-markers) accept opaque `#RRGGBB` only.
 
 ## Theme
-
-These colors act as shared defaults. Set the few that need to match your app; omitted values keep the defaults below.
 
 | Property                 | Type / values | Default   | Description                                                    |
 | ------------------------ | ------------- | --------- | -------------------------------------------------------------- |
 | `backgroundColor`        | Color         | `#100C18` | Chart background.                                              |
 | `gridColor`              | Color         | `#292431` | Grid fallback.                                                 |
-| `axisTextColor`          | Color         | `#9791A5` | Axis, extrema, and some additional-series fallback text/color. |
+| `axisTextColor`          | Color         | `#9791A5` | Default color for axis labels, extrema and standalone histograms. |
 | `upColor`                | Color         | `#38D98A` | Rising-series fallback.                                        |
 | `downColor`              | Color         | `#FF3B64` | Falling-series fallback.                                       |
 | `crosshairColor`         | Color         | `#A8A2B3` | Crosshair line and badge fallback.                             |
@@ -40,6 +36,7 @@ Each group controls one part of the chart. For example, `candles` sets body colo
 | `line.*`                        | Line appearance               | Theme up color, width `1.5` | Main line presentation.               |
 | `line.pulseDot`, `area.pulseDot`, `baseline.pulseDot` | `enabled`, `color`, `frequency`, `radius`, `haloRadius` | Off, inherits the active outline color | Highlights the latest point on the main series. On a baseline chart the color follows the endpoint across the base. [Pulse options](/docs/series-types#line). |
 | `area.*`                        | Area appearance               | Theme up color, width `1.5` | Main area outline and fill.           |
+| `baseline.*` | [ChartBaselineAppearance](/docs/api/types#chartbaselineappearance) | Theme up and down colors, width `1.5` | [Outline, fills and reference line](/docs/series-types#baseline). |
 | `xAxis.text` / `yAxis.text`     | `ChartTextStyle`              | `theme.axisTextColor`       | Native axis text styles.              |
 | `priceExtremes.*`               | Text and colors               | Axis/background colors      | Visible high/low label presentation.  |
 | `currentPrice.*`                | Line and directional badge    | Active-series colors        | Latest-price presentation.            |
@@ -52,7 +49,7 @@ Each group controls one part of the chart. For example, `candles` sets body colo
 | --------------------------- | ----------------------------------------------- | ------------------------------- | --------------------------------------------------- |
 | `text.color`                | Color                                           | Role fallback                   | Text color.                                         |
 | `text.fontFamily`           | Non-empty string                                | Platform monospace              | Font already bundled by the consuming application.  |
-| `text.fontSize`             | Positive number                                 | Native role default             | Points on iOS and scaled pixels on Android.         |
+| `text.fontSize`             | Positive number                                 | Native role default             | Points on iOS and sp on Android.         |
 | `text.fontWeight`           | `'regular'`, `'medium'`, `'semibold'`, `'bold'` | Native role default             | Requested font weight.                              |
 | `badge.backgroundColor`     | Color                                           | Role fallback                   | Non-directional badge background.                   |
 | `badge.upBackgroundColor`   | Color                                           | Active up color                 | Current-price badge background for rising candles.  |
@@ -65,6 +62,8 @@ Each group controls one part of the chart. For example, `candles` sets body colo
 
 ### Overlay appearance properties
 
+See [price line styling](/docs/price-markers#line-badge-and-caption) for the shared stroke, placement and caption options under `currentPrice` and `priceLines`.
+
 | Property                                            | Type / values                | Default                              | Description                                     |
 | --------------------------------------------------- | ---------------------------- | ------------------------------------ | ----------------------------------------------- |
 | `priceExtremes.text`                                | `ChartTextStyle`             | Axis text style                      | High/low text.                                  |
@@ -72,18 +71,18 @@ Each group controls one part of the chart. For example, `candles` sets body colo
 | `priceExtremes.backgroundColor`                     | Color                        | Chart background                     | Label backing color.                            |
 | `currentPrice.line.upColor` / `downColor`           | Color                        | Active-series colors                 | Current-price line colors.                      |
 | `currentPrice.label`                                | `ChartDirectionalBadgeStyle` | Active-series backgrounds            | Current-price badge.                            |
-| `priceLines.label.border.radius`                    | Non-negative number          | `0`                                  | Corner radius of custom price-line axis badges. |
+| `priceLines.pinToEdge` | Boolean | `false` | Keep off-screen [custom price labels](/docs/price-markers#visibility-and-lifetime) at the nearest Y edge. |
+| `priceLines.label.border.radius`                    | Non-negative number          | `0`                                  | Corner radius of custom price badges. |
 | `crosshair.line.color`                              | Color                        | `theme.crosshairColor`               | Crosshair line color.                           |
 | `crosshair.line.opacity`                            | Number from `0` to `1`       | `0.85`                               | Crosshair line opacity.                         |
 | `crosshair.priceLabel` / `timeLabel`                | `ChartBadgeStyle`            | Crosshair-colored background         | Crosshair axis badges.                          |
 | `tooltip.backgroundColor`                           | Color                        | `theme.tooltipBackgroundColor`       | Tooltip panel color.                            |
 | `tooltip.backgroundOpacity`                         | Number from `0` to `1`       | `crosshair.tooltipBackgroundOpacity` | Tooltip panel opacity.                          |
 | `tooltip.headerText` / `labelText` / `valueText`    | `ChartTextStyle`             | `theme.tooltipTextColor`             | Tooltip typography.                             |
-| `tooltip.positiveValueColor` / `negativeValueColor` | Color                        | Active-series colors                 | Directional value colors.                       |
+| `tooltip.positiveValueColor` / `negativeValueColor` | Color                        | Active-series colors                 | Positive and negative value colors.                       |
 | `tooltip.border`                                    | `ChartBorderStyle`           | Transparent, width `0`, radius `8`   | Tooltip border.                                 |
 
-Axis regions do not automatically grow for larger fonts. Increase
-`xAxis.height` or `yAxis.width` when a custom style needs more space.
+Increase `xAxis.height` or `yAxis.width` if a larger font clips the labels.
 
 ## Light theme example
 
@@ -91,6 +90,6 @@ Axis regions do not automatically grow for larger fonts. Increase
   <img src="/assets/light.webp" alt="A candlestick chart using a light background, dark axis labels and green and red candles." width="240">
 </figure>
 
-Explicit `appearance` values override the related theme fallbacks. Additional line/area series can also set their own `appearance` on the series options.
+Explicit `appearance` values override the related theme fallbacks. Additional line, area and baseline series can also set their own `appearance` on the series options.
 
 <<< ../examples/styling.tsx

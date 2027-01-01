@@ -16,8 +16,10 @@
 #include "cpp/chart_engine.h"
 #include "cpp/internal/config_constants.h"
 #include "cpp/internal/config_normalization.h"
+#include "cpp/internal/pane_layout.h"
 #include "cpp/internal/render_snapshot_builder.h"
 #include "cpp/internal/render_snapshot_builder_impl.h"
+#include "cpp/internal/trading_time.h"
 
 namespace trading_charts::internal {
 
@@ -254,15 +256,18 @@ void RenderSnapshotBuilder::AddCrosshair() {
                                    snapshot_->plot.left, snapshot_->plot.right);
   size_t active_pane = snapshot_->panes.size() - 1;
   for (size_t index = 0; index < snapshot_->panes.size(); ++index) {
-    if (input_.crosshair_touch_y <= snapshot_->panes[index].plot.bottom) {
+    if (input_.crosshair_bar ||
+        input_.crosshair_touch_y <= snapshot_->panes[index].plot.bottom) {
       active_pane = index;
       break;
     }
   }
   snapshot_->active_pane_index = active_pane;
-  const Rect& active_plot = snapshot_->panes[active_pane].plot;
+  const auto& pane = snapshot_->panes[active_pane];
+  const Rect& active_plot = pane.plot;
   const float touch_y =
-      std::clamp(input_.crosshair_touch_y, active_plot.top, active_plot.bottom);
+      std::clamp(input_.crosshair_touch_y - input_.config.crosshair_offset,
+                 active_plot.top, active_plot.bottom);
   const double touch_x_domain =
       input_.visible_x_min +
       static_cast<double>((touch_x - snapshot_->plot.left) /
@@ -270,7 +275,15 @@ void RenderSnapshotBuilder::AddCrosshair() {
           (input_.visible_x_max - input_.visible_x_min);
   auto nearest = input_.candles.begin();
   size_t nearest_index = 0;
-  if (input_.config.logical_spacing) {
+  if (input_.crosshair_bar) {
+    nearest_index = *input_.crosshair_bar;
+    if (nearest_index >= input_.candles.size() ||
+        CandleX(nearest_index) < input_.visible_x_min ||
+        CandleX(nearest_index) > input_.visible_x_max) {
+      return;
+    }
+    nearest += static_cast<std::ptrdiff_t>(nearest_index);
+  } else if (input_.config.logical_spacing) {
     nearest_index = static_cast<size_t>(
         std::max(0.0, std::min(static_cast<double>(input_.candles.size() - 1),
                                std::round(touch_x_domain))));
@@ -296,17 +309,53 @@ void RenderSnapshotBuilder::AddCrosshair() {
         static_cast<size_t>(std::distance(input_.candles.begin(), nearest));
   }
 
+  const int snap = input_.config.crosshair_snap;
+  if (!input_.crosshair_bar && (snap == 1 || snap == 2) &&
+      !input_.config.logical_spacing &&
+      std::abs(touch_x_domain - nearest->timestamp) >
+          internal::NominalResolutionMilliseconds(input_.config.resolution)) {
+    return;
+  }
   snapshot_->crosshair_visible = true;
   snapshot_->selected_candle = *nearest;
   SelectCrosshairSeriesValues(nearest->timestamp);
-  snapshot_->crosshair_x =
-      std::clamp(ProjectX(CandleX(nearest_index)), snapshot_->plot.left,
-                 snapshot_->plot.right);
+  snapshot_->crosshair_time =
+      input_.crosshair_execution ? input_.crosshair_time : nearest->timestamp;
+  snapshot_->crosshair_x = std::clamp(
+      ProjectX(input_.config.logical_spacing ? CandleX(nearest_index)
+                                             : snapshot_->crosshair_time),
+      snapshot_->plot.left, snapshot_->plot.right);
   snapshot_->crosshair_y = touch_y;
   snapshot_->crosshair_price =
-      pane_y_max_[active_pane] -
+      pane.visible_y_max -
       static_cast<double>((touch_y - active_plot.top) / active_plot.Height()) *
-          (pane_y_max_[active_pane] - pane_y_min_[active_pane]);
+          (pane.visible_y_max - pane.visible_y_min);
+  if (active_plot.logarithmic) {
+    snapshot_->crosshair_price =
+        ValueAtY(active_plot, touch_y, pane.visible_y_min, pane.visible_y_max);
+  }
+  if (!input_.crosshair_bar && snap == 3) {
+    snapshot_->crosshair_x = touch_x;
+    if (!input_.config.logical_spacing) {
+      snapshot_->crosshair_time = std::max(0.0, std::round(touch_x_domain));
+    }
+  }
+  if (input_.crosshair_bar || (active_pane == 0 && (snap == 1 || snap == 2))) {
+    double selected_price = nearest->close;
+    if (!input_.crosshair_bar && snap == 2) {
+      for (double price : {nearest->open, nearest->low, nearest->high}) {
+        if (std::abs(ProjectY(price) - touch_y) <
+            std::abs(ProjectY(selected_price) - touch_y)) {
+          selected_price = price;
+        }
+      }
+    }
+    snapshot_->crosshair_price =
+        input_.crosshair_execution.value_or(selected_price);
+    snapshot_->crosshair_y = std::clamp(
+        ProjectValueY(active_plot, snapshot_->crosshair_price, y_min_, y_max_),
+        active_plot.top, active_plot.bottom);
+  }
   snapshot_->selected_change = nearest->close - nearest->open;
   if (nearest->open != 0.0) {
     const double denominator = std::abs(nearest->open);

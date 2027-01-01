@@ -4,8 +4,10 @@
 #ifndef REACT_NATIVE_TRADING_CHARTS_CPP_INTERNAL_RENDER_SNAPSHOT_BUILDER_H_
 #define REACT_NATIVE_TRADING_CHARTS_CPP_INTERNAL_RENDER_SNAPSHOT_BUILDER_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "cpp/chart_engine.h"
@@ -27,6 +29,8 @@ struct SnapshotBuildInput {
   double visible_x_max = 1.0;
   double horizontal_scale_base_span = 1.0;
   double y_range_multiplier = 1.0;
+  double manual_center = 0;
+  double manual_span = 0;
   bool viewport_initialized = false;
   bool crosshair_active = false;
   float crosshair_touch_x = 0.0f;
@@ -41,6 +45,14 @@ struct SnapshotBuildInput {
   // Actual single-sample raster width, separate from logical display_scale.
   // Zero means unknown and disables pixel-dependent optimizations.
   float drawable_width = 0;
+  std::shared_ptr<const MarkerSet> marker_anchors = nullptr;
+  std::optional<size_t> crosshair_bar = std::nullopt;
+  std::optional<double> crosshair_execution = std::nullopt;
+  double crosshair_time = 0;
+  RangeStudies studies = {};
+  StudyCache* study_cache = nullptr;
+  std::shared_ptr<const std::vector<Drawing>> drawings = nullptr;
+  DrawingEdit drawing_edit = {};
 };
 
 // Builds a new immutable snapshot from stable inputs.

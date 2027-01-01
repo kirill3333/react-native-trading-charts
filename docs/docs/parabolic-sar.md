@@ -5,13 +5,13 @@ description: 'Overlay Parabolic SAR with configurable acceleration and three tre
 # Parabolic SAR
 
 <figure>
-  <img src="/assets/sar.webp" alt="SAR dots appear above or below the price candles." width="240">
+  <img class="indicator-shot" src="/assets/sar.webp" alt="SAR dots appear above or below the price candles." width="340">
 </figure>
 
-SAR draws hollow circles over the source price pane. The shared C++ engine calculates values from high/low prices, following [TA-Lib SAR](https://github.com/TA-Lib/ta-lib/blob/main/src/ta_func/ta_SAR.c), including its two-candle initialization and reversal rules. The first candle has no value. The initial acceleration equals `step`; each new trend extreme increases it by `step`, up to `maximum`.
+SAR draws hollow circles over the source price pane. The shared C++ engine calculates values from high/low prices, following [TA-Lib SAR](https://github.com/TA-Lib/ta-lib/blob/main/src/ta_func/ta_SAR.c), including its two-candle initialization and reversal rules. The first candle has no value. The initial acceleration equals `step`. Each new trend extreme increases it by `step`, up to `maximum`.
 
 ```tsx
-import { TradingChartsView, TradingCharts, type SarSeriesOptions } from 'react-native-trading-charts';
+import { TradingChartsView, type SarSeriesOptions } from 'react-native-trading-charts';
 
 const sar: SarSeriesOptions = {
   seriesId: 'sar',
@@ -31,11 +31,10 @@ const sar: SarSeriesOptions = {
   },
 };
 
-<TradingChartsView chartId="prices" additionalSeries={[sar]} />;
-
-// Alternatively, add imperatively; do not register the same ID twice.
-TradingCharts.addSeries('prices', sar);
+<TradingChartsView chartId="prices" style={{ height: 360 }} additionalSeries={[sar]} />;
 ```
+
+For runtime configuration, call [TradingCharts.addSeries](/docs/api/commands#addseries) with `sar` instead of declaring the same ID in `additionalSeries`.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -46,11 +45,11 @@ TradingCharts.addSeries('prices', sar);
 | `appearance.downColor` | Falling trend | `#FF3B64` |
 | `appearance.reversalColor` | First point after a reversal | `#9791A5` |
 
-Parameters must be finite and satisfy `0 < step <= maximum <= 1`. Colors accept HEX with optional alpha (`#RRGGBBAA`). A reversal changes exactly one point to the reversal color; the first calculated point uses its trend color. Scrolling does not recolor the first visible point.
+Parameters must be finite and satisfy `0 < step <= maximum <= 1`. Colors accept HEX with optional alpha (`#RRGGBBAA`). A reversal changes exactly one point to the reversal color. The first calculated point uses its trend color. Scrolling does not recolor the first visible point.
 
 The source must be `main` or a data-backed OHLC series on the same pane and price scale. SAR can coexist with SMA, EMA and BOLL. It uses the underlying high/low values even when the source is displayed as a line or area. It cannot be fed with `setSeriesData` or used as the main chart type.
 
-Circles have a 6 point/dp diameter and 1 point/dp stroke, with antialiased edges. Visible SAR values participate in autoscale. There are no connecting lines or text legend. Missing time buckets are not synthesized, and gaps do not restart the calculation. History prepends can change later values because they change the initialization; live candle/trade updates recalculate only the affected tail.
+Circles have a diameter of 6 pt or dp and a stroke width of 1 pt or dp, with antialiased edges. Visible SAR values participate in autoscale. There are no connecting lines or text legend. Missing time buckets are not synthesized, and gaps do not restart the calculation. History prepends can change later values because they change the initialization. Live candle and trade updates recalculate only the affected tail.
 
 ## Crosshair values
 
@@ -59,6 +58,7 @@ Circles have a 6 point/dp diameter and 1 point/dp stroke, with antialiased edges
 ```tsx
 <TradingChartsView
   chartId="prices"
+  style={{ height: 360 }}
   additionalSeries={[sar]}
   onSelectedCandleChange={(_candle, seriesValues) => {
     const selected = seriesValues.find((value) => value.seriesId === 'sar');
@@ -67,4 +67,4 @@ Circles have a 6 point/dp diameter and 1 point/dp stroke, with antialiased edges
 />
 ```
 
-In the example, use **Indicators → SAR** to toggle it. **Chart settings → SAR** contains Step, Maximum and the three colors. Numeric changes apply when editing ends; invalid input displays an error and keeps the last valid configuration. Decimal commas are accepted. **Restore defaults** disables SAR and restores all its settings.
+In the example app, open **Chart settings > Indicators > Parabolic SAR**. Edit the parameters or colors and tap **Apply**.

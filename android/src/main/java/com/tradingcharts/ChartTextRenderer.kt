@@ -127,10 +127,13 @@ internal class ChartTextRenderer(resources: Resources, private val fallback: () 
     records.section(price, sameContent && samePrice(old, frame)) {
       layout.drawCrosshairPrice(batch, frame)
     }
-    // Tooltip position depends on the occupied legend rows, never on the crosshair Y.
+    // Only a price badge relocated into the plot can move the tooltip on Y changes.
     records.section(
         selection,
-        sameContent && sameLegends && sameSelection(old, frame),
+        sameContent &&
+            sameLegends &&
+            sameSelection(old, frame) &&
+            (samePrice(old, frame) || !layout.cursorInline(old) && !layout.cursorInline(frame)),
     ) {
       layout.drawSelection(batch, frame)
     }
@@ -141,16 +144,31 @@ internal class ChartTextRenderer(resources: Resources, private val fallback: () 
   private fun buildAxes(old: ChartSnapshot?, frame: ChartSnapshot, sameContent: Boolean) {
     val records = batch.instances
     if (old == null) layout.prepareLabels(frame.config)
-    records.section(times, sameContent || old != null && sameTimes(old, frame)) {
+    if (!sameContent) layout.placePrices(frame)
+    val timeUnchanged =
+        old != null && sameTimeCursor(old, frame) && (sameContent || sameTimes(old, frame))
+    records.section(times, timeUnchanged) {
       layout.drawXAxis(batch, frame)
     }
     records.section(
         scales,
-        sameContent || old != null && old.width == frame.width && old.panes == frame.panes,
+        old != null && sameScaleCursor(old, frame) && (sameContent || sameScales(old, frame)),
     ) {
       layout.drawYAxes(batch, frame)
     }
   }
+
+  private fun sameTimeCursor(old: ChartSnapshot, frame: ChartSnapshot) =
+      old.crosshairVisible == frame.crosshairVisible &&
+          (!frame.crosshairVisible ||
+              old.crosshairX == frame.crosshairX && old.crosshairTime == frame.crosshairTime)
+
+  private fun sameScaleCursor(old: ChartSnapshot, frame: ChartSnapshot) =
+      old.crosshairVisible == frame.crosshairVisible &&
+          (!frame.crosshairVisible || old.crosshairY == frame.crosshairY)
+
+  private fun sameScales(old: ChartSnapshot, frame: ChartSnapshot) =
+      old.width == frame.width && old.panes == frame.panes && sameDecorations(old, frame)
 
   private fun sameTimes(old: ChartSnapshot, frame: ChartSnapshot) =
       old.width == frame.width &&
@@ -184,6 +202,7 @@ internal class ChartTextRenderer(resources: Resources, private val fallback: () 
       old.crosshairVisible == frame.crosshairVisible &&
           (!frame.crosshairVisible ||
               old.crosshairX == frame.crosshairX &&
+                  old.crosshairTime == frame.crosshairTime &&
                   old.selectedCandle.contentEquals(frame.selectedCandle) &&
                   old.selectedChange == frame.selectedChange &&
                   old.selectedChangePercent == frame.selectedChangePercent &&

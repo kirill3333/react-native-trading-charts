@@ -4,159 +4,127 @@
 
 # react-native-trading-charts
 
-`react-native-trading-charts` is a high-speed, resource-efficient React Native
-library for rendering live and historical trading data from traditional and
-crypto markets. React owns configuration and data delivery; native code owns
-chart state, gestures, geometry, and rendering.
-
-The library uses a shared C++ chart and geometry engine, Metal on iOS, and
-OpenGL ES 3 on Android. Frames are rendered on demand, immutable snapshots are
-reused between updates, and high-frequency trade streams can be batched before
-they cross the native boundary.
+Native OHLC charts for React Native on iOS and Android. Your app supplies candle history or raw trades. A shared C++ engine aggregates trades, calculates indicators and projects drawings onto the chart. Metal on iOS and OpenGL ES 3 on Android draw frames on demand.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/kirill3333/react-native-trading-charts/main/assets/panels.webp" alt="Bitcoin price candles above volume and RSI panes" width="200">
-  <img src="https://raw.githubusercontent.com/kirill3333/react-native-trading-charts/main/assets/zoom.webp" alt="Bitcoin price history with a crosshair and a tooltip on the selected candle" width="200">
-  <img src="https://raw.githubusercontent.com/kirill3333/react-native-trading-charts/main/assets/theme.webp" alt="Bitcoin price, volume and RSI in a light theme" width="200">
-  <img src="https://raw.githubusercontent.com/kirill3333/react-native-trading-charts/main/assets/settings.webp" alt="Example app settings for chart type, colors and pane heights" width="200">
+  <img src="https://raw.githubusercontent.com/kirill3333/react-native-trading-charts/main/docs/public/assets/panes.webp" alt="Price, volume and RSI on a shared time axis" width="210">
+  <img src="https://raw.githubusercontent.com/kirill3333/react-native-trading-charts/main/docs/public/assets/candle-markers.webp" alt="Grouped avatar markers on BTC candles in the Perps example" width="210">
+  <img src="https://raw.githubusercontent.com/kirill3333/react-native-trading-charts/main/docs/public/assets/crosshair.webp" alt="Crosshair and OHLC tooltip on a selected candle" width="210">
 </p>
 
-## Why Native Trading Charts?
-
-React Native trading charts are commonly built with either a WebView or a
-general-purpose 2D engine such as Skia. Both are useful tools, but each carries
-costs that are unnecessary for a purpose-built OHLC renderer.
-
-A WebView embeds a browser runtime and its view lifecycle. Chart updates pass
-through an additional execution context, while the browser still handles the
-JavaScript, DOM, CSS, layout, and rendering pipeline required by the charting
-application. That flexibility is valuable for reusing web charts, but it makes
-native performance and resource usage harder to control.
-
-Skia provides an extensive cross-platform 2D graphics API. Trading charts need
-only a small subset of that functionality, while the application still carries
-the runtime and memory cost of a general-purpose graphics engine.
-
-`react-native-trading-charts` takes a narrower approach: trading semantics and
-geometry live in a small shared C++ engine, while each platform uses its native
-GPU API and native text stack. The result is designed specifically for dense,
-frequently updated market data without introducing a browser or a third-party
-2D rendering runtime.
-
-## Key Features
-
-- **Zero third-party runtime dependencies beyond React Native.** React and
-  React Native are peer dependencies; the package does not add a browser,
-  graphics framework, or utility runtime.
-- **Shared C++ engine and geometry.** Candle storage, raw-trade aggregation,
-  viewport behavior, autoscale, ticks, selection, and tessellation are shared
-  by iOS and Android.
-- **Native GPU rendering.** Metal renders on iOS and OpenGL ES 3 renders on
-  Android.
-- **Resource-efficient frames.** Rendering is on demand, unchanged snapshots
-  are cached, and content geometry is reused for crosshair-only updates.
-- **Multiple display types.** Candlestick, hollow candlestick, OHLC bar, line,
-  area, and histogram series are supported.
-- **Multiple panes and series.** Add independently scaled panes, derived volume,
-  SMA, EMA, RSI, MACD, Williams %R and KDJ, comparison series, and custom histogram data.
-- **Detailed presentation control.** Configure themes, role-specific styles,
-  native number/date formatting, axes, badges, and tooltips.
-- **Streaming-ready data APIs.** Send completed candles, raw trades, batches,
-  or use the built-in trade batcher to reduce native calls.
-- **Native interaction.** Pan, pinch zoom, Y-axis scaling, momentum, crosshair,
-  current-price overlays, and visible extrema are handled natively.
-
-## Table of Contents
-
-- [Installation](#installation)
-- [Chart Types](#chart-types)
-- [Indicators and Panes](#indicators-and-panes)
-- [Themes, Axes and Formatting](#themes-axes-and-formatting)
-- [Gestures and Crosshair](#gestures-and-crosshair)
-- [Price Markers and Overlays](#price-markers-and-overlays)
-- [Live Data and API](#live-data-and-api)
+[Documentation](https://kirill3333.github.io/react-native-trading-charts/) · [View props](https://kirill3333.github.io/react-native-trading-charts/docs/api/view.html) · [Commands](https://kirill3333.github.io/react-native-trading-charts/docs/api/commands.html) · [Events](https://kirill3333.github.io/react-native-trading-charts/docs/api/events.html) · [Types](https://kirill3333.github.io/react-native-trading-charts/docs/api/types.html)
 
 ## Installation
+
+Requires React Native 0.80+ with the New Architecture enabled. React and React Native are the only runtime dependencies. Check the [platform requirements](https://kirill3333.github.io/react-native-trading-charts/docs/platforms.html) for OS and toolchain versions.
 
 ```sh
 npm install react-native-trading-charts
 ```
 
-Requires React Native 0.80+ with the New Architecture enabled. [Native setup and first chart](https://kirill3333.github.io/react-native-trading-charts/docs/getting-started.html) · [Documentation portal](https://kirill3333.github.io/react-native-trading-charts/)
+On iOS, run `pod install` in the app's `ios` directory. Rebuild the native app after installation. For Expo, use a development build that includes the library.
 
-## Chart Types
+The pod supports iOS 15.1 and ships Metal libraries for iPhone and Simulator. No separate Metal Toolchain or shader build phase is required in the app. See the [shader maintenance guide](tools/metal/README.md) if you change the shader code.
 
-Choose filled or hollow candles, OHLC bars, a line, an area or a baseline chart. Switching the main series keeps its history and visible range.
+## First chart
 
-The candlestick example shows each interval's open, high, low and close. Customize the rising and falling colors or round the candle bodies. The baseline example uses different line and fill colors on either side of a reference price. For line and area charts, choose the price field, stroke width and dash pattern.
+Give each mounted chart a unique, stable `chartId` and a nonzero height. Use the same ID to load history. Candle timestamps are strictly increasing Unix milliseconds.
 
-<p>
-  <a href="https://kirill3333.github.io/react-native-trading-charts/docs/series-types.html#candlestick"><img src="https://kirill3333.github.io/react-native-trading-charts/assets/candles.webp" alt="One-minute XRP/USDT candles with green and red bodies and high–low wicks" width="225"></a>
-  <a href="https://kirill3333.github.io/react-native-trading-charts/docs/series-types.html#baseline"><img src="https://kirill3333.github.io/react-native-trading-charts/assets/baseline.webp" alt="XRP/USDT price line crossing from green above the baseline to red below it" width="225"></a>
-</p>
+```tsx
+import { useEffect } from 'react';
+import { TradingCharts, TradingChartsView } from 'react-native-trading-charts';
 
-[Chart types and configuration examples](https://kirill3333.github.io/react-native-trading-charts/docs/series-types.html)
+const chartId = 'prices';
 
-## Indicators and Panes
+export function PriceChart() {
+  useEffect(() => {
+    TradingCharts.setHistory(chartId, [
+      { timestamp: 1735689600000, open: 100, high: 104, low: 99, close: 103 },
+      { timestamp: 1735689660000, open: 103, high: 105, low: 101, close: 102 },
+      { timestamp: 1735689720000, open: 102, high: 106, low: 102, close: 105 },
+    ]);
+  }, []);
 
-Overlay SMA, EMA, Bollinger Bands or Parabolic SAR on price. Give volume, RSI, MACD, Williams %R or KDJ their own panes. Each pane shares the time axis and has its own vertical scale.
+  return (
+    <TradingChartsView
+      chartId={chartId}
+      style={{ height: 360 }}
+      resolution={{ unit: 'minute' }}
+      initialVisibleCount={12}
+    />
+  );
+}
+```
 
-The first example overlays two moving averages with different periods and line styles. The second places volume and RSI below price. You can set pane heights, allow users to drag the separators, change RSI thresholds and toggle each indicator's legend.
+## Live data
 
-<p>
-  <a href="https://kirill3333.github.io/react-native-trading-charts/docs/moving-averages.html"><img src="https://kirill3333.github.io/react-native-trading-charts/assets/moving-averages.webp" alt="A solid blue SMA and a dashed orange EMA overlaid on candlesticks" width="225"></a>
-  <a href="https://kirill3333.github.io/react-native-trading-charts/docs/panes.html"><img src="https://kirill3333.github.io/react-native-trading-charts/assets/panes.webp" alt="Three stacked panes with price candles, volume bars and a purple RSI line" width="225"></a>
-</p>
+- For **candle feeds**, send the full candle to `updateCandle`. The same timestamp replaces the last candle and a later one appends a candle. Load older pages with `prependHistory`.
+- For **trade feeds**, send trades in timestamp order with `updateTrade` or `updateTrades`. Equal timestamps are valid. Use `createTradeBatcher` to group frequent updates into fewer native calls. The engine builds candles at the configured resolution and skips empty intervals.
 
-[Moving averages](https://kirill3333.github.io/react-native-trading-charts/docs/moving-averages.html) · [Volume and histograms](https://kirill3333.github.io/react-native-trading-charts/docs/volume.html) · [RSI](https://kirill3333.github.io/react-native-trading-charts/docs/rsi.html) · [Pane layout](https://kirill3333.github.io/react-native-trading-charts/docs/panes.html)
+Your app manages connections, parsing and reconnects. See [history and streaming](https://kirill3333.github.io/react-native-trading-charts/docs/data.html) and [session calendars](https://kirill3333.github.io/react-native-trading-charts/docs/time-aggregation.html).
 
-## Themes, Axes and Formatting
+## Chart configuration
 
-- **Appearance.** Set the background, grid opacity and candle colors. Choose fonts and colors for axis labels, and adjust badge and tooltip borders.
-- **Axes.** Use elapsed-time spacing to show gaps between sessions or space candles evenly across closures. Set axis dimensions and leave space above and below the visible price range.
-- **Labels.** Choose a locale, time zone and date pattern. Use compact numbers for volume, set price precision to match the instrument, or show more decimals in the tooltip than on the axis.
+| Task | API |
+| --- | --- |
+| Change the main chart | [`series`](https://kirill3333.github.io/react-native-trading-charts/docs/series-types.html) supports filled or hollow candles, OHLC bars, line, area and baseline. Changing type preserves history and the viewport. |
+| Compare instruments | Add an [OHLC or histogram series](https://kirill3333.github.io/react-native-trading-charts/docs/additional-series.html) with its own data. |
+| Add indicators | Overlay SMA, EMA, Bollinger Bands or Parabolic SAR on price. Give volume, RSI, MACD, Williams %R or KDJ [separate panes](https://kirill3333.github.io/react-native-trading-charts/docs/panes.html) with independent scales. |
+| Study a time range | Anchor [VWAP](docs/docs/anchored-vwap.md) to a candle and show a [Volume Profile](docs/docs/volume-profile.md) for visible bars or fixed dates. |
+| Draw and measure | Add [segments, rays, lines, zones or a ruler](docs/docs/drawing-tools.md). Select, drag and undo with [useDrawingEditor](docs/docs/api/use-drawing-editor.md). |
+| Change the price scale | Choose [linear, log or percentage](docs/docs/axes.md#scale-modes-and-right-padding), enable vertical pan with `gestures.panY` and reserve space with `xAxis.rightPadding`. |
+| Mark fills or alerts | Pass [`markers`](https://kirill3333.github.io/react-native-trading-charts/docs/candle-markers.html) with exact candle timestamps. Use `eventTime` and `price` for exact executions. A tap returns all IDs grouped on that candle. |
+| Show an entry or target | Call [`setPriceLine`](https://kirill3333.github.io/react-native-trading-charts/docs/price-markers.html) with a stable ID. Use [priceLineRules](docs/docs/price-markers.md#interactive-levels) to preview a drag and confirm the proposal in your app. The [current price and extrema](https://kirill3333.github.io/react-native-trading-charts/docs/price-overlays.html) follow the data automatically. |
+| Inspect a candle | Use [`scrollToTime` and `setCrosshair`](https://kirill3333.github.io/react-native-trading-charts/docs/gestures.html#inspect-a-candle) or select a candle by touch. Read or restore the visible time range by timestamp. |
+| Format the chart | Set [theme and appearance](https://kirill3333.github.io/react-native-trading-charts/docs/styling.html), then configure [axis spacing, precision and time zones](https://kirill3333.github.io/react-native-trading-charts/docs/axes.html). |
 
-<p>
-  <a href="https://kirill3333.github.io/react-native-trading-charts/docs/styling.html"><img src="https://kirill3333.github.io/react-native-trading-charts/assets/light.webp" alt="Green and red candles on a white background with a pale grid and gray axis labels" width="225"></a>
-</p>
+## Draw on a chart
 
-[Themes and appearance](https://kirill3333.github.io/react-native-trading-charts/docs/styling.html) · [Axes and value formatting](https://kirill3333.github.io/react-native-trading-charts/docs/axes.html)
+Load a stable array of one-minute candles with volume. Tap the line to select it, drag it vertically and tap **Undo** to restore the original price. The gold line tracks volume-weighted price from the first candle.
 
-## Gestures and Crosshair
+```tsx
+import { useEffect } from 'react';
+import { Button, View } from 'react-native';
+import {
+  TradingCharts,
+  TradingChartsView,
+  useDrawingEditor,
+  type OhlcCandle,
+} from 'react-native-trading-charts';
 
-Choose how many candles are visible at first, then enable horizontal pan, pinch zoom and vertical price scaling independently. A long press selects a candle. Choose solid or dashed crosshair lines, show or hide the time header, and pick the tooltip rows, their order and their labels.
+export function StudyChart({ candles }: { candles: [OhlcCandle, ...OhlcCandle[]] }) {
+  const first = candles[0];
+  const editor = useDrawingEditor([
+    { id: 1, type: 'horizontal', from: { timestamp: first.timestamp, value: first.close } },
+  ]);
 
-<p>
-  <a href="https://kirill3333.github.io/react-native-trading-charts/docs/crosshair.html"><img src="https://kirill3333.github.io/react-native-trading-charts/assets/crosshair.webp" alt="Crosshair on a selected candle with time and price badges and an OHLC tooltip" width="225"></a>
-</p>
+  useEffect(() => {
+    TradingCharts.setHistory('study', candles);
+  }, [candles]);
 
-[Gestures and viewport](https://kirill3333.github.io/react-native-trading-charts/docs/gestures.html) · [Crosshair and tooltips](https://kirill3333.github.io/react-native-trading-charts/docs/crosshair.html)
+  return (
+    <View>
+      <TradingChartsView
+        chartId="study"
+        style={{ height: 360 }}
+        {...editor.chartProps}
+        rangeStudies={{
+          anchoredVwap: { from: first.timestamp },
+          volumeProfile: { bins: 24 },
+        }}
+      />
+      <Button title="Undo" disabled={!editor.canUndo} onPress={editor.undo} />
+    </View>
+  );
+}
+```
 
-## Price Markers and Overlays
+The editor reads its initial drawings once per mount. For a new instrument, remount the component with a new key. See [drawing from plot taps](docs/examples/drawing-tools.tsx) and [switching scales](docs/examples/scale-modes.tsx) for complete examples.
 
-Show the latest price with a line and an axis badge, pin the badge to the edge when its price is off-screen, or label the visible high and low. To mark an entry price or order target, add a horizontal line with your own price, color and label.
+## Example app
 
-<p>
-  <a href="https://kirill3333.github.io/react-native-trading-charts/docs/price-overlays.html"><img src="https://kirill3333.github.io/react-native-trading-charts/assets/price-overlays.webp" alt="A green badge marks the latest price and two labels mark the visible high and low" width="225"></a>
-  <a href="https://kirill3333.github.io/react-native-trading-charts/docs/price-markers.html"><img src="https://kirill3333.github.io/react-native-trading-charts/assets/price-marker.webp" alt="An orange dotted line marks a custom price at 1.3162 with the label Axis press" width="225"></a>
-</p>
+The [example app](example/README.md) connects Spot to Binance and Perps to Hyperliquid. Lab generates candles locally. The app implements [paper trading](docs/docs/paper-trading.md), [Risk/Reward](docs/docs/measuring.md) and [linked replay](docs/docs/linked-replay.md) using the public chart API. Trades, positions and level confirmations stay in the demo.
 
-[Current price and visible extremes](https://kirill3333.github.io/react-native-trading-charts/docs/price-overlays.html) · [Custom price markers](https://kirill3333.github.io/react-native-trading-charts/docs/price-markers.html)
+See the [walkthrough](CHART-UX.md#using-the-example) for session memory, drawing tools and feed controls. Run `yarn docs:dev` from the repository root to browse the local guides and examples.
 
-## Live Data and API
-
-Load candle history with `setHistory`, then call `updateCandle` as prices change. If your feed sends individual trades, `createTradeBatcher` groups them for delivery and the native engine aggregates them into candles at the chart's resolution.
-
-The example shows one-minute candles with volume for each interval. Set the resolution to match your feed, align candles to the exchange open, and supply a calendar for holidays or shorter sessions.
-
-<p>
-  <a href="https://kirill3333.github.io/react-native-trading-charts/docs/time-aggregation.html"><img src="https://kirill3333.github.io/react-native-trading-charts/assets/volume.webp" alt="One-minute XRP/USDT candles aligned with their volume bars" width="225"></a>
-</p>
-
-[Data and streaming](https://kirill3333.github.io/react-native-trading-charts/docs/data.html) · [Time and trade aggregation](https://kirill3333.github.io/react-native-trading-charts/docs/time-aggregation.html) · [Trade batcher](https://kirill3333.github.io/react-native-trading-charts/docs/api/trade-batcher.html)
-
-[View props](https://kirill3333.github.io/react-native-trading-charts/docs/api/view.html) · [Commands](https://kirill3333.github.io/react-native-trading-charts/docs/api/commands.html) · [Events](https://kirill3333.github.io/react-native-trading-charts/docs/api/events.html)
-
----
-
-[Example app](https://github.com/kirill3333/react-native-trading-charts/tree/main/example) · [Contributing](https://github.com/kirill3333/react-native-trading-charts/blob/main/CONTRIBUTING.md) · [MIT License](https://github.com/kirill3333/react-native-trading-charts/blob/main/LICENSE)
+[Architecture](https://kirill3333.github.io/react-native-trading-charts/docs/architecture.html) · [Contributing](https://github.com/kirill3333/react-native-trading-charts/blob/main/CONTRIBUTING.md) · [MIT license](https://github.com/kirill3333/react-native-trading-charts/blob/main/LICENSE)

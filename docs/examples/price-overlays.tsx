@@ -34,7 +34,8 @@ export function Example() {
       priceExtremes={{ visible: true }}
       appearance={{
         currentPrice: {
-          line: { upColor: '#009E73', downColor: '#E64966' },
+          line: { upColor: '#009E73', downColor: '#E64966', width: 1 },
+          title: { text: 'Last', align: 'left' },
           label: { text: { color: '#FFFFFF' }, border: { radius: 6 } },
         },
         priceExtremes: {

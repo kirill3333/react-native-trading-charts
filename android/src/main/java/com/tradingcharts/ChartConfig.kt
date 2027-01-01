@@ -212,7 +212,31 @@ internal data class TradeAggregationConfig(
     val calendar: TradingCalendarConfig = TradingCalendarConfig(),
 )
 
+internal data class PriceMarkerConfig(
+    val lineVisible: Boolean = true,
+    val lineStyle: Int = 0,
+    val widthPx: Float = 1f,
+    val opacity: Float = 1f,
+    val lineColor: Int? = null,
+    val showPrice: Boolean = true,
+    val position: String = "axis",
+    val insetPx: Float = 0f,
+    val showTitle: Boolean = true,
+    val title: String = "",
+    val align: String = "right",
+    val titleColor: Int? = null,
+) {
+  fun badgeLeft(left: Float, right: Float, width: Float): Float =
+      when (position) {
+        "left" -> (left + insetPx).coerceAtMost(right - width).coerceAtLeast(left)
+        "right" -> (right - insetPx - width).coerceAtLeast(left)
+        else -> right
+      }
+}
+
 internal data class ChartConfig(
+    val currentMarker: PriceMarkerConfig = PriceMarkerConfig(),
+    val levelMarker: PriceMarkerConfig = PriceMarkerConfig(),
     val baseline: BaselineConfig = BaselineConfig(),
     val resolution: ResolutionConfig = ResolutionConfig(),
     val tradeAggregation: TradeAggregationConfig = TradeAggregationConfig(),
@@ -323,8 +347,18 @@ internal data class ChartConfig(
     val showCurrentPrice: Boolean = true,
     val showCurrentPriceLabel: Boolean = true,
     val pinCurrentPriceToEdge: Boolean = true,
+    val pinPriceLinesToEdge: Boolean = false,
     val showPriceExtremes: Boolean = true,
     val crosshairEnabled: Boolean = true,
+    val crosshairActivation: String = "both",
+    val crosshairHaptics: Boolean = false,
+    val crosshairSnap: Int = 0,
+    val logarithmic: Boolean = false,
+    val panY: Boolean = false,
+    val allowMarkerOverlap: Boolean = false,
+    val rightPadding: Double = 2.5,
+    val referencePrice: Double = 0.0,
+    val crosshairOffset: Float = 0f,
     val showTooltip: Boolean = true,
     val showTooltipHeader: Boolean = true,
     val tooltipBackgroundOpacity: Float = 1f,
@@ -358,6 +392,21 @@ internal data class ChartConfig(
     val additionalSeries: List<SeriesConfig> = emptyList(),
     val panesResizable: Boolean = false,
 ) {
+  val tapEnabled
+    get() =
+        crosshairEnabled && crosshairActivation != "longPress" && crosshairActivation != "manual"
+
+  val holdEnabled
+    get() = crosshairEnabled && crosshairActivation != "tap" && crosshairActivation != "manual"
+
+  private val seriesLineWidthPx
+    get() =
+        when (seriesType) {
+          "baseline" -> baseline.widthPx
+          "area" -> areaLineWidthPx
+          else -> lineWidthPx
+        }
+
   fun nativeNumbers(): DoubleArray {
     val area = seriesType == "area"
     return doubleArrayOf(
@@ -394,9 +443,7 @@ internal data class ChartConfig(
         seriesType.nativeSeriesType(),
         barLineWidthPx.toDouble(),
         lineSource.nativeLineSource(),
-        (if (seriesType == "baseline") baseline.widthPx
-            else if (area) areaLineWidthPx else lineWidthPx)
-            .toDouble(),
+        seriesLineWidthPx.toDouble(),
         (if (area) areaLineGradientEnabled else lineGradientEnabled).nativeDouble(),
         lineGapThresholdMs,
         resolution.unit.toDouble(),
@@ -418,6 +465,24 @@ internal data class ChartConfig(
         baseline.baseLineVisible.nativeDouble(),
         baseline.baseLineDashed.nativeDouble(),
         baseline.baseLineWidthPx.toDouble(),
+        currentMarker.lineVisible.nativeDouble(),
+        currentMarker.lineStyle.toDouble(),
+        currentMarker.widthPx.toDouble(),
+        currentMarker.opacity.toDouble(),
+        levelMarker.lineVisible.nativeDouble(),
+        levelMarker.lineStyle.toDouble(),
+        levelMarker.widthPx.toDouble(),
+        levelMarker.opacity.toDouble(),
+        (levelMarker.lineColor != null).nativeDouble(),
+        (levelMarker.position != "axis").nativeDouble(),
+        pinPriceLinesToEdge.nativeDouble(),
+        crosshairSnap.toDouble(),
+        crosshairOffset.toDouble(),
+        logarithmic.nativeDouble(),
+        referencePrice,
+        rightPadding,
+        panY.nativeDouble(),
+        allowMarkerOverlap.nativeDouble(),
     )
   }
 
@@ -449,6 +514,7 @@ internal data class ChartConfig(
             baseline.bottomFillTopColor,
             baseline.bottomFillBottomColor,
             baseline.baseLineColor,
+            levelMarker.lineColor ?: 0,
         )
     return FloatArray(values.size * 4).also { output ->
       values.forEachIndexed { index, color ->

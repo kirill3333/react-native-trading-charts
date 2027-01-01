@@ -83,6 +83,27 @@ class ContentVertexBufferPoolTest {
   }
 
   @Test
+  fun markerPositionsStayWithTheLeaseAndAreNotReusedAsNewData() {
+    val pool = ContentVertexBufferPool()
+    val icons = MarkerIcons(emptyArray(), 1f)
+    val points = doubleArrayOf(0.0, 2.0, 3.0)
+    val first = checkNotNull(pool.acquire(0, 1))
+    first.setMarkers(icons, points, 1)
+    val storage = first.markersForGl()
+    points[1] = 10.0
+    assertEquals(2.0, first.markersForGl()[1], 0.0)
+    first.release()
+    assertTrue(runCatching { first.markersForGl() }.isFailure)
+    val second = checkNotNull(pool.acquire(0, 2))
+    assertNull(second.markerIcons)
+    assertEquals(0, second.markerCount)
+    second.setMarkers(icons, points, 1)
+    assertSame(storage, second.markersForGl())
+    assertEquals(10.0, storage[1], 0.0)
+    second.release()
+  }
+
+  @Test
   fun releaseIsIdempotent() {
     val pool = ContentVertexBufferPool(slotCount = 2)
     val lease = assertNotNullLease(pool.acquire(floatCount = 6, contentRevision = 1))

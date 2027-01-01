@@ -14,6 +14,7 @@ internal class ContentVertexBufferPool(slotCount: Int = DEFAULT_SLOT_COUNT) {
   internal class Slot {
     var buffer: ByteBuffer = allocate(0)
     var leased = false
+    var markerPoints: DoubleArray? = null
 
     fun ensureCapacity(requiredBytes: Int) {
       if (buffer.capacity() >= requiredBytes) return
@@ -82,6 +83,30 @@ internal constructor(
     val byteCount: Int,
 ) {
   private val released = AtomicBoolean(false)
+
+  // Geometry and marker positions share the same lease, including mailbox replacement
+  // and EGL recreation. The UI keeps separate storage for immediate hit testing.
+  var markerIcons: MarkerIcons? = null
+    private set
+
+  var markerCount: Int = 0
+    private set
+
+  fun setMarkers(icons: MarkerIcons, points: DoubleArray, count: Int) {
+    check(!released.get())
+    markerIcons = icons
+    markerCount = count
+    if (count == 0) return
+    val target =
+        slot.markerPoints?.takeIf { it.size >= count * 3 }
+            ?: DoubleArray(points.size).also { slot.markerPoints = it }
+    points.copyInto(target, endIndex = count * 3)
+  }
+
+  fun markersForGl(): DoubleArray {
+    check(!released.get() && markerCount > 0)
+    return checkNotNull(slot.markerPoints)
+  }
 
   fun writableBuffer(): ByteBuffer {
     check(!released.get()) { "Content vertex buffer lease is already released" }

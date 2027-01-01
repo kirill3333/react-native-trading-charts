@@ -1,11 +1,17 @@
-import { memo, useCallback, useEffect, useMemo } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { StyleSheet } from 'react-native';
 import {
   TradingChartsView,
   TradingCharts,
+  type TradingChartsViewProps,
   type ChartResolution,
+  type ChartMarker,
+  type ChartDrawing,
+  type DrawingInteractionEvent,
+  type RangeStudies,
+  type PlotPressEvent,
+  type MarkerPressEvent,
   type VisibleRangeChangeEvent,
-  type YAxisPressEvent,
 } from 'react-native-trading-charts';
 
 import {
@@ -22,7 +28,18 @@ import {
 import { useChartSettingsStore } from '../stores/chartSettingsStore';
 import { APP_THEMES } from '../theme';
 
-type InteractiveChartProps = {
+type InteractiveChartProps = Pick<
+  TradingChartsViewProps,
+  'priceLineRules' | 'onPriceLineInteraction'
+> & {
+  preview?: 'overview' | 'panes' | 'main' | 'price';
+  drawings?: readonly ChartDrawing[];
+  selectedDrawingId?: number;
+  onDrawingInteraction?: (event: DrawingInteractionEvent) => void;
+  rangeStudies?: RangeStudies;
+  onPlotPress?: (event: PlotPressEvent) => void;
+  markers?: readonly ChartMarker[];
+  onMarkerPress?: (event: MarkerPressEvent) => void;
   chartId: string;
   resolution: ChartResolution;
   lastPrice: number;
@@ -39,6 +56,16 @@ type InteractiveChartProps = {
 
 export const InteractiveChart = memo(function InteractiveChart({
   chartId,
+  preview,
+  drawings,
+  selectedDrawingId,
+  onDrawingInteraction,
+  rangeStudies,
+  onPlotPress,
+  markers,
+  onMarkerPress,
+  priceLineRules,
+  onPriceLineInteraction,
   resolution,
   lastPrice,
   precision,
@@ -53,50 +80,64 @@ export const InteractiveChart = memo(function InteractiveChart({
 }: InteractiveChartProps) {
   const settings = useChartSettingsStore((state) => state.settings);
   const themeColors = APP_THEMES[settings.themeMode].colors;
-  const handleYAxisPress = useCallback(
-    (event: YAxisPressEvent) => {
-      TradingCharts.setPriceLine(chartId, {
-        id: 'axis-press',
-        price: event.price,
-        label: 'Axis press',
-        color: '#F59E0B',
-      });
-    },
-    [chartId]
-  );
   const useSignificantPriceFormat = shouldUseSignificantPriceFormat(lastPrice);
+  // Keep the percentage base fixed while live quotes update.
+  const [referencePrice, setReferencePrice] = useState(lastPrice);
+  if (referencePrice <= 0 && lastPrice > 0) setReferencePrice(lastPrice);
   const chartConfig = useMemo(
     () =>
       buildChartViewConfig(settings, {
         useSignificantPriceFormat,
+        referencePrice,
         minMove,
         precision,
       }),
-    [minMove, precision, settings, useSignificantPriceFormat]
+    [minMove, precision, settings, useSignificantPriceFormat, referencePrice]
   );
-  const panes = useMemo(
-    () =>
-      buildChartPanes(settings, {
-        minMove,
-        showVolume,
-        showRsi,
-        showWilliamsR,
-        showKdj,
-        showMacd,
-      }),
-    [minMove, settings, showWilliamsR, showKdj, showMacd, showRsi, showVolume]
-  );
-  const additionalSeries = useMemo(
-    () =>
-      buildAdditionalSeries(settings, {
-        showVolume,
-        showRsi,
-        showWilliamsR,
-        showKdj,
-        showMacd,
-      }),
-    [settings, showWilliamsR, showKdj, showMacd, showRsi, showVolume]
-  );
+  const panes = useMemo(() => {
+    if (preview === 'main' || preview === 'price') return;
+    const layout = buildChartPanes(settings, {
+      minMove,
+      showVolume,
+      showRsi,
+      showWilliamsR,
+      showKdj,
+      showMacd,
+    });
+    return preview
+      ? layout?.map((pane) => ({ ...pane, minHeight: 16 }))
+      : layout;
+  }, [
+    preview,
+    minMove,
+    settings,
+    showWilliamsR,
+    showKdj,
+    showMacd,
+    showRsi,
+    showVolume,
+  ]);
+  const additionalSeries = useMemo(() => {
+    if (preview === 'main' || preview === 'price') return;
+    const series = buildAdditionalSeries(settings, {
+      showVolume,
+      showRsi,
+      showWilliamsR,
+      showKdj,
+      showMacd,
+    });
+    return preview === 'panes'
+      ? series?.filter((item) => item.paneId !== 'main')
+      : series;
+  }, [
+    preview,
+    settings,
+    showWilliamsR,
+    showKdj,
+    showMacd,
+    showRsi,
+    showVolume,
+  ]);
 
   useEffect(() => {
     syncAllTimePriceLines(
@@ -121,21 +162,38 @@ export const InteractiveChart = memo(function InteractiveChart({
 
   return (
     <TradingChartsView
+      drawings={drawings}
+      selectedDrawingId={selectedDrawingId}
+      onDrawingInteraction={onPlotPress ? undefined : onDrawingInteraction}
+      rangeStudies={rangeStudies}
+      onPlotPress={onPlotPress}
+      priceLineRules={onPlotPress ? undefined : priceLineRules}
+      onPriceLineInteraction={onPlotPress ? undefined : onPriceLineInteraction}
+      markers={markers}
+      allowMarkerOverlap={settings.markers.allowOverlap}
+      onMarkerPress={onMarkerPress}
       additionalSeries={additionalSeries}
       chartId={chartId}
       appearance={chartConfig.appearance}
       series={chartConfig.series}
-      crosshair={chartConfig.crosshair}
+      crosshair={
+        onPlotPress
+          ? { ...chartConfig.crosshair, enabled: false }
+          : chartConfig.crosshair
+      }
       currentPrice={chartConfig.currentPrice}
-      priceExtremes={chartConfig.priceExtremes}
+      priceExtremes={
+        preview === 'main' || preview === 'panes'
+          ? { visible: false }
+          : chartConfig.priceExtremes
+      }
       gestures={chartConfig.gestures}
       formatters={chartConfig.formatters}
       initialVisibleCount={48}
       defaultScale={1.25}
       onVisibleRangeChange={onVisibleRangeChange}
-      onYAxisPress={handleYAxisPress}
       panes={panes}
-      panesResizable
+      panesResizable={!preview}
       style={styles.chart}
       resolution={resolution}
       xAxis={chartConfig.xAxis}

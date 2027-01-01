@@ -44,6 +44,14 @@ export interface Spec extends TurboModule {
   clearPriceLines(chartId: string): void;
   getPriceLines(chartId: string): Promise<string>;
   getCandles(chartId: string): Promise<ReadonlyArray<number>>;
+  navigate(
+    chartId: string,
+    action: string,
+    first: number,
+    second: number,
+    snap: string,
+    align: string
+  ): Promise<ReadonlyArray<number>>;
   zoom(chartId: string, scale: number): void;
   scrollToRealTime(chartId: string): void;
   fitContent(chartId: string): void;

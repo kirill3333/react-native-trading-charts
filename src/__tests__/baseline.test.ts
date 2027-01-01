@@ -39,6 +39,9 @@ describe('baseline configuration', () => {
       },
     });
     expect(config.appearance.currentPrice.line).toEqual({
+      style: 'dashed',
+      visible: true,
+      opacity: 1,
       upColor: config.theme.upColor,
       downColor: config.theme.downColor,
     });

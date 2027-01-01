@@ -69,7 +69,7 @@ function createStyles(colors: AppThemeColors) {
     group: {
       backgroundColor: colors.background,
       borderColor: colors.border,
-      borderRadius: 8,
+      borderRadius: 16,
       borderWidth: StyleSheet.hairlineWidth,
       flexDirection: 'row',
       padding: 2,
@@ -77,15 +77,15 @@ function createStyles(colors: AppThemeColors) {
     wrappedGroup: { flexWrap: 'wrap', maxWidth: 260 },
     option: {
       alignItems: 'center',
-      borderRadius: 6,
+      borderRadius: 15,
       justifyContent: 'center',
       minHeight: 30,
       minWidth: 48,
       paddingHorizontal: 8,
     },
-    optionSelected: { backgroundColor: colors.accent },
+    optionSelected: { backgroundColor: colors.control },
     text: { color: colors.textSecondary, fontSize: 11, fontWeight: '700' },
-    textSelected: { color: colors.onAccent, fontWeight: '800' },
+    textSelected: { color: colors.text, fontWeight: '800' },
     pressed: { opacity: 0.7 },
   });
 }

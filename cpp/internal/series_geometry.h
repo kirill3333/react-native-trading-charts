@@ -105,6 +105,10 @@ struct SeriesGeometryInput {
   bool rounded = false;
 };
 
+void AppendVwapStroke(const SeriesGeometryInput& input, const VwapPoint* points,
+                      size_t count, GeometryBuffer& output, bool analytic,
+                      VwapColumns& columns);
+
 inline PrimitiveKind CandlePrimitive(const ChartConfig& config) {
   return config.series_type == SeriesType::kHollowCandlestick ||
                  config.candle_radius > 0

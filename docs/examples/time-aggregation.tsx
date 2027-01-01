@@ -2,28 +2,24 @@ import { useEffect } from 'react';
 import {
   TradingCharts,
   TradingChartsView,
-  type OhlcCandle,
+  type TradeEvent,
 } from 'react-native-trading-charts';
 
-// Deterministic sample data. Replace this with your market-data feed.
-const history: OhlcCandle[] = Array.from({ length: 80 }, (_, index) => {
-  const open = 100 + Math.sin(index / 5) * 8;
-  const close = 100 + Math.sin((index + 1) / 5) * 8;
-  return {
-    timestamp: 1_720_000_000_000 + index * 60_000,
-    open,
-    high: Math.max(open, close) + 2,
-    low: Math.min(open, close) - 2,
-    close,
-    volume: 10 + index,
-  };
-});
+// Friday, 27 November 2026. New York is on UTC-5.
+const trades: TradeEvent[] = [
+  { timestamp: Date.parse('2026-11-27T09:30:00-05:00'), price: 100, size: 2 },
+  { timestamp: Date.parse('2026-11-27T10:29:59-05:00'), price: 103, size: 1 },
+  { timestamp: Date.parse('2026-11-27T10:30:00-05:00'), price: 101, size: 4 },
+  { timestamp: Date.parse('2026-11-27T12:45:00-05:00'), price: 104, size: 3 },
+  { timestamp: Date.parse('2026-11-27T13:00:00-05:00'), price: 105, size: 1 },
+];
 
 const chartId = 'time-aggregation';
 
 export function Example() {
   useEffect(() => {
-    TradingCharts.setHistory(chartId, history);
+    TradingCharts.clear(chartId);
+    TradingCharts.updateTrades(chartId, trades);
   }, []);
 
   return (
@@ -31,6 +27,7 @@ export function Example() {
       style={{ height: 480 }}
       chartId={chartId}
       resolution={{ unit: 'hour' }}
+      xAxis={{ timeZone: 'America/New_York' }}
       tradeAggregation={{
         bucketOrigin: 'session',
         calendar: {

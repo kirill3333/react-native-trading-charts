@@ -101,6 +101,24 @@ enum class ConfigNumberIndex : std::uint8_t {
   kBaselineVisible,
   kBaselineDashed,
   kBaselineWidth,
+  kCurrentStrokeVisible,
+  kCurrentStrokeStyle,
+  kCurrentStrokeWidth,
+  kCurrentStrokeOpacity,
+  kLevelStrokeVisible,
+  kLevelStrokeStyle,
+  kLevelStrokeWidth,
+  kLevelStrokeOpacity,
+  kLevelColorOverride,
+  kInlinePriceLabels,
+  kPinPriceLinesToEdge,
+  kCrosshairSnap,
+  kCrosshairOffset,
+  kLogarithmic,
+  kReferencePrice,
+  kRightPadding,
+  kPanY,
+  kAllowMarkerOverlap,
   kCount,
 };
 
@@ -129,6 +147,7 @@ enum class ConfigColorIndex : std::uint8_t {
   kBaselineBottomFillTop = 84,
   kBaselineBottomFillBottom = 88,
   kBaselineBaseLine = 92,
+  kLevelStrokeColor = 96,
 };
 
 enum class SeriesNumberIndex : std::uint8_t {
@@ -366,6 +385,7 @@ enum class SnapshotMetaIndex : std::uint8_t {
   kLineEndpointX,
   kLineEndpointY,
   kLineEndpointBelowBase,
+  kCrosshairTime,
   kCount,
 };
 
@@ -391,7 +411,13 @@ inline constexpr size_t kIndicatorLegendRecordWidth = 32;
 inline constexpr size_t kCrosshairSeriesValueRecordWidth = 23;
 inline constexpr size_t kSnapshotMetaCount = ToIndex(SnapshotMetaIndex::kCount);
 
-static_assert(kConfigNumberCount == 51);
+inline constexpr jsize kBaselineConfigNumberCount = 51;
+inline constexpr jsize kPriceConfigColorCount = 100;
+static_assert(ToIndex(ConfigNumberIndex::kCurrentStrokeVisible) ==
+              kBaselineConfigNumberCount);
+static_assert(ToIndex(ConfigNumberIndex::kPinPriceLinesToEdge) == 61);
+static_assert(ToIndex(ConfigNumberIndex::kAllowMarkerOverlap) == 68);
+static_assert(kConfigNumberCount == 69);
 static_assert(kSeriesNumberCount == 60);
 static_assert(kSeriesColorCount == 192);
 static_assert(kSeriesStringCount == 5);
@@ -407,7 +433,7 @@ static_assert(ToIndex(IndicatorLegendRecordIndex::kStdDevMultiplier) ==
               ToIndex(IndicatorLegendRecordIndex::kValues) +
                   kIndicatorLegendValueRecordWidth *
                       kIndicatorLegendValueCapacity);
-static_assert(kSnapshotMetaCount == 57);
+static_assert(kSnapshotMetaCount == 58);
 static_assert(ToIndex(ConfigColorIndex::kCurrentPriceLabelDown) +
                   kColorChannelCount ==
               kExtendedConfigColorCount);
@@ -746,7 +772,7 @@ std::optional<ChartConfig> ReadChartConfig(JNIEnv* env, jdoubleArray numbers,
   const jsize number_count = env->GetArrayLength(numbers);
   const jsize color_count = env->GetArrayLength(colors);
   std::array<jdouble, kConfigNumberCount> config_numbers{};
-  std::array<jfloat, kBaselineConfigColorCount> config_colors{};
+  std::array<jfloat, kPriceConfigColorCount> config_colors{};
   env->GetDoubleArrayRegion(
       numbers, 0,
       std::min(number_count, static_cast<jsize>(config_numbers.size())),
@@ -939,7 +965,45 @@ std::optional<ChartConfig> ReadChartConfig(JNIEnv* env, jdoubleArray numbers,
   config.x_time_zone = StringAt(env, strings, 1, "UTC");
   config.y_locale = StringAt(env, strings, 2, "en-GB");
   config.currency_symbol = StringAt(env, strings, 3, "");
-  if (number_count >= static_cast<jsize>(kConfigNumberCount) &&
+  if (number_count >
+      static_cast<jsize>(ToIndex(ConfigNumberIndex::kInlinePriceLabels))) {
+    const auto stroke = [&](ConfigNumberIndex first) {
+      const auto* fields = config_numbers.data() + ToIndex(first);
+      using Style = trading_charts::PriceStrokeStyle;
+      const auto style =
+          fields[1] == 1 ? Style::kSolid
+                         : (fields[1] == 2 ? Style::kDotted : Style::kDashed);
+      return trading_charts::PriceStroke{style, fields[0] != 0,
+                                         static_cast<float>(fields[2]),
+                                         static_cast<float>(fields[3])};
+    };
+    config.current_price_stroke =
+        stroke(ConfigNumberIndex::kCurrentStrokeVisible);
+    config.price_line_stroke = stroke(ConfigNumberIndex::kLevelStrokeVisible);
+    config.inline_price_labels =
+        number_at(ConfigNumberIndex::kInlinePriceLabels) != 0;
+    // Missing trailing fields are zero-initialized for older payloads.
+    if (number_count > static_cast<jsize>(ToIndex(ConfigNumberIndex::kPanY))) {
+      config.logarithmic = number_at(ConfigNumberIndex::kLogarithmic) != 0;
+      config.reference_price = number_at(ConfigNumberIndex::kReferencePrice);
+      config.right_padding = number_at(ConfigNumberIndex::kRightPadding);
+      config.pan_y = number_at(ConfigNumberIndex::kPanY) != 0;
+    }
+    config.allow_marker_overlap =
+        number_at(ConfigNumberIndex::kAllowMarkerOverlap) != 0;
+    config.crosshair_snap =
+        static_cast<int>(number_at(ConfigNumberIndex::kCrosshairSnap));
+    config.crosshair_offset =
+        static_cast<float>(number_at(ConfigNumberIndex::kCrosshairOffset));
+    config.pin_price_lines_to_edge =
+        number_at(ConfigNumberIndex::kPinPriceLinesToEdge) != 0;
+    if (color_count >= kPriceConfigColorCount &&
+        number_at(ConfigNumberIndex::kLevelColorOverride) != 0) {
+      config.override_price_line_color = true;
+      config.price_line_color = color_at(ConfigColorIndex::kLevelStrokeColor);
+    }
+  }
+  if (number_count >= kBaselineConfigNumberCount &&
       color_count >= kBaselineConfigColorCount) {
     config.baseline.percentage =
         number_at(ConfigNumberIndex::kBaselinePercentage) != 0.0;
@@ -1459,6 +1523,22 @@ Java_com_tradingcharts_ChartEngineNative_nativeSetPriceLine(
 }
 
 JNIEXPORT jboolean JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeSetLevelStyle(
+    JNIEnv* env, jclass, jlong handle, jstring id, jint stroke) {
+  auto* engine = EngineFromHandle(handle);
+  return engine && engine->SetLevelStyle(CopyString(env, id), stroke);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativePreviewLevel(
+    JNIEnv* env, jclass, jlong handle, jstring id, jdouble expected,
+    jdouble price, jboolean active) {
+  auto* engine = EngineFromHandle(handle);
+  return engine &&
+         engine->PreviewLevel(CopyString(env, id), expected, price, active);
+}
+
+JNIEXPORT jboolean JNICALL
 Java_com_tradingcharts_ChartEngineNative_nativeRemovePriceLine(
     JNIEnv* env, jclass, jlong handle, jstring price_line_id) {
   auto* instance = EngineFromHandle(handle);
@@ -1516,6 +1596,36 @@ Java_com_tradingcharts_ChartEngineNative_nativeYAxisValueAt(JNIEnv* env, jclass,
              ? NewDoubleArray(
                    env, {value->price, static_cast<double>(value->pane_index)})
              : NewDoubleArray(env, {});
+}
+
+JNIEXPORT jdoubleArray JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativePlotValueAt(JNIEnv* env, jclass,
+                                                           jlong handle,
+                                                           jfloat x, jfloat y) {
+  auto* instance = EngineFromHandle(handle);
+  if (!instance) {
+    return NewDoubleArray(env, {});
+  }
+  const auto hit = instance->PlotValueAt(x, y);
+  return hit.valid ? NewDoubleArray(
+                         env, {static_cast<double>(hit.pane_index), hit.value,
+                               hit.timestamp, hit.bar_timestamp})
+                   : NewDoubleArray(env, {});
+}
+
+JNIEXPORT jdoubleArray JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeNavigate(
+    JNIEnv* env, jclass, jlong handle, jstring action, jdouble first,
+    jdouble second, jstring snap, jstring align) {
+  auto* instance = EngineFromHandle(handle);
+  if (!instance) {
+    return NewDoubleArray(env, {});
+  }
+  const auto result =
+      instance->Navigate(CopyString(env, action), first, second,
+                         CopyString(env, snap), CopyString(env, align));
+  return NewDoubleArray(
+      env, {static_cast<double>(result.Code()), result.first, result.second});
 }
 
 JNIEXPORT void JNICALL Java_com_tradingcharts_ChartEngineNative_nativeSetSize(
@@ -1581,6 +1691,99 @@ JNIEXPORT void JNICALL Java_com_tradingcharts_ChartEngineNative_nativeClear(
   if (auto* instance = EngineFromHandle(handle)) {
     instance->Clear();
   }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeSelectDrawing(JNIEnv*, jclass,
+                                                             jlong handle,
+                                                             jfloat x,
+                                                             jfloat y) {
+  auto* engine = EngineFromHandle(handle);
+  return engine ? engine->SelectDrawing(x, y) : -1;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeBeginDrawingDrag(JNIEnv*, jclass,
+                                                                jlong handle,
+                                                                jfloat x,
+                                                                jfloat y) {
+  auto* engine = EngineFromHandle(handle);
+  return engine && engine->BeginDrawingDrag(x, y);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeMoveDrawing(JNIEnv*, jclass,
+                                                           jlong handle,
+                                                           jfloat x, jfloat y) {
+  auto* engine = EngineFromHandle(handle);
+  return engine && engine->MoveDrawing(x, y);
+}
+
+JNIEXPORT jdoubleArray JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeEndDrawingDrag(JNIEnv* env,
+                                                              jclass,
+                                                              jlong handle,
+                                                              jboolean commit) {
+  auto* engine = EngineFromHandle(handle);
+  if (!engine) {
+    return nullptr;
+  }
+  const auto e = engine->EndDrawingDrag(commit == JNI_TRUE);
+  return e.id < 0 ? nullptr
+                  : NewDoubleArray(env, {static_cast<double>(e.id),
+                                         static_cast<double>(e.part), e.time,
+                                         e.value, e.dt, e.dv, e.factor});
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeSetDrawings(
+    JNIEnv* env, jclass, jlong handle, jdoubleArray values) {
+  auto* engine = EngineFromHandle(handle);
+  const auto data = CopyDoubles(env, values);
+  return engine && engine->SetDrawings(data.data(), data.size());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeSetMarkerAnchors(
+    JNIEnv* env, jclass, jlong handle, jdoubleArray values) {
+  const auto data = CopyDoubles(env, values);
+  auto* engine = EngineFromHandle(handle);
+  return engine && engine->SetMarkerAnchors(data.data(), data.size(), 9);
+}
+
+// Fill the view's reusable storage. A negative result requests growth.
+JNIEXPORT jint JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeCopyMarkers(
+    JNIEnv* env, jclass, jlong handle, jdoubleArray output) {
+  auto* holder = SnapshotFromHandle(handle);
+  if (!holder || !*holder || !(*holder)->marker_points) {
+    return 0;
+  }
+  const auto& points = *(*holder)->marker_points;
+  const auto count = static_cast<jsize>(points.size());
+  if (env->GetArrayLength(output) / 3 < count) {
+    return -count;
+  }
+  constexpr jsize kBatch = 32;
+  std::array<jdouble, size_t{3} * kBatch> packed{};
+  for (jsize start = 0; start < count; start += kBatch) {
+    const auto size = std::min(kBatch, count - start);
+    for (jsize i = 0; i < size; ++i) {
+      const auto& point = points[start + i];
+      const auto offset = size_t{3} * static_cast<size_t>(i);
+      packed[offset] = static_cast<double>(point.index);
+      packed[offset + 1] = point.x;
+      packed[offset + 2] = point.y;
+    }
+    env->SetDoubleArrayRegion(output, start * 3, size * 3, packed.data());
+  }
+  return count;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_tradingcharts_ChartEngineNative_nativePanY(
+    JNIEnv*, jclass, jlong handle, jfloat delta, jboolean reset) {
+  auto* engine = EngineFromHandle(handle);
+  return engine && engine->PanY(delta, reset);
 }
 
 JNIEXPORT jboolean JNICALL Java_com_tradingcharts_ChartEngineNative_nativePan(
@@ -2147,6 +2350,7 @@ Java_com_tradingcharts_ChartEngineNative_nativeSnapshotMeta(JNIEnv* env, jclass,
              snapshot->crosshair_visible ? 1.0 : 0.0);
     set_meta(SnapshotMetaIndex::kCrosshairX, snapshot->crosshair_x);
     set_meta(SnapshotMetaIndex::kCrosshairY, snapshot->crosshair_y);
+    set_meta(SnapshotMetaIndex::kCrosshairTime, snapshot->crosshair_time);
     set_meta(SnapshotMetaIndex::kCrosshairPrice, snapshot->crosshair_price);
     set_meta(SnapshotMetaIndex::kSelectedTimestamp,
              snapshot->selected_candle.timestamp);

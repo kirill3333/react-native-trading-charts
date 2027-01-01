@@ -2227,7 +2227,7 @@ SPEC CHECKSUMS:
   ReactCommon: fe2a3af8975e63efa60f95fca8c34dc85deee360
   ReactNativeDependencies: e5be64b2ec200a575b9a364d1e1be01633ea7289
   RNScreens: 01b065ded2dfe7987bcce770ff3a196be417ff41
-  TradingCharts: 97d902dfa04f560aba1beb38a772ac7c43895e90
+  TradingCharts: 4a4f1d8df99a3a338b13b85c9cc3cab7b2d84907
   Yoga: e83c3121d079541e69f3c5c623faaaf933fb5812
 
 PODFILE CHECKSUM: a39fe429b88d7ac69bcc6099e15f2dcfd4f51c52

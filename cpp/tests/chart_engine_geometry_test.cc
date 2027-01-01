@@ -1453,6 +1453,8 @@ void TestSdfCandleSnapshot() {
     offset += batch.count * PrimitiveStride(batch.kind);
   }
   assert(candles == 2 && offset == geometry.data.size());
+  assert(geometry.instance_mask ==
+         (1U << static_cast<unsigned>(PrimitiveKind::kSdfCandle)));
   engine.SetCrosshair(true, 120, 100);
   const auto cross = engine.Snapshot();
   assert(cross->crosshair_visible &&
@@ -1460,6 +1462,7 @@ void TestSdfCandleSnapshot() {
   engine.DisableInstancing();
   const auto fallback = engine.Snapshot();
   assert(fallback->content_revision != first->content_revision);
+  assert(fallback->content_geometry->instance_mask == 0);
   assert(fallback->content_geometry->batches.size() == 1);
   assert(fallback->content_geometry->batches.front().kind ==
          PrimitiveKind::kTriangles);

@@ -1507,6 +1507,118 @@ void TestPaneLayoutEdgeCasesMatchHitTesting() {
               .has_value());
 }
 
+void TestPriceHairlinesFollowDrawableScale() {
+  ChartEngine engine;
+  ChartConfig config;
+  config.current_price_stroke.style = PriceStrokeStyle::kSolid;
+  config.price_line_stroke.style = PriceStrokeStyle::kSolid;
+  engine.SetConfig(config);
+  const double history[] = {0, 10, 14, 8, 12, 1};
+  assert(engine.SetHistory(history, std::size(history)) ==
+         UpdateStatus::kApplied);
+  assert(engine.SetPriceLine({"entry", 11, "Entry", "#00AAFF", {0, 0, 1, 1}}));
+
+  const auto check = [&](float pixels, float level, float current) {
+    engine.SetSize(400, 240, pixels);
+    const auto frame = engine.Snapshot();
+    const auto& data = ContentOf(*frame);
+    const size_t last = data.size() - internal::kFloatsPerQuad;
+    const size_t first = last - internal::kFloatsPerQuad;
+    ExpectNear(data[first + 13] - data[first + 1], level, 1e-4);
+    ExpectNear(data[last + 13] - data[last + 1], current, 1e-4);
+  };
+  check(0, 1, 1);
+  check(400, 1, 1);
+  check(800, 0.5f, 0.5f);
+  check(1200, 1.0f / 3, 1.0f / 3);
+  config.price_line_stroke.width = 1;
+  config.current_price_stroke.width = 2;
+  engine.SetConfig(config);
+  check(800, 1, 2);
+}
+
+void TestPriceStrokePresentation() {
+  ChartEngine engine;
+  ChartConfig config;
+  config.current_price_stroke.visible = false;
+  config.price_line_stroke.visible = false;
+  engine.SetConfig(config);
+  engine.SetSize(400, 240);
+  const double history[] = {0, 10, 14, 8, 12, 1};
+  assert(engine.SetHistory(history, std::size(history)) ==
+         UpdateStatus::kApplied);
+  assert(
+      engine.SetPriceLine({"entry", 11, "Entry", "#00AAFF", {0, 0.6f, 1, 1}}));
+  const auto hidden = engine.Snapshot();
+  assert(hidden->price_lines.size() == 1 && hidden->current_price_visible);
+  const size_t base = ContentOf(*hidden).size();
+  config.price_line_stroke = {PriceStrokeStyle::kSolid, true, 3, 0.5f};
+  config.override_price_line_color = true;
+  config.price_line_color = {1, 0, 0, 0.8f};
+  engine.SetConfig(config);
+  const auto solid = engine.Snapshot();
+  const auto& data = ContentOf(*solid);
+  assert(data.size() == base + internal::kFloatsPerQuad);
+  ExpectNear(data[base], solid->plot.left);
+  ExpectNear(data[base + 6], solid->plot.right);
+  ExpectNear(data[base + 13] - data[base + 1], 3);
+  ExpectNear(data[base + 2], 1);
+  ExpectNear(data[base + 5], 0.4, 1e-5);
+  ExpectNear(solid->price_lines.front().color.b, 1);
+  config.price_line_stroke.visible = false;
+  config.current_price_stroke = {PriceStrokeStyle::kDotted, true, 2, 1};
+  engine.SetConfig(config);
+  const auto dots = engine.Snapshot();
+  assert(ContentOf(*dots).size() > data.size());
+  ExpectNear(ContentOf(*dots)[base + 6] - ContentOf(*dots)[base], 2);
+  config.show_y_axis = false;
+  config.inline_price_labels = true;
+  engine.SetConfig(config);
+  assert(engine.Snapshot()->price_lines.size() == 1);
+}
+
+void TestPinnedPriceLines() {
+  ChartEngine engine;
+  ChartConfig config;
+  config.show_current_price = false;
+  config.price_line_stroke.style = PriceStrokeStyle::kSolid;
+  engine.SetConfig(config);
+  engine.SetSize(600, 320);
+  const double history[] = {0, 10, 14, 8, 12, 1};
+  assert(engine.SetHistory(history, std::size(history)) ==
+         UpdateStatus::kApplied);
+  const auto base = engine.Snapshot();
+  const double high = base->visible_y_max;
+  const double low = base->visible_y_min;
+  assert(engine.SetPriceLine({"above", high + 1, "Top", "#FFFFFF", {}}));
+  assert(engine.SetPriceLine({"below", low - 1, "Bottom", "#FFFFFF", {}}));
+  assert(engine.Snapshot()->price_lines.empty());
+
+  config.pin_price_lines_to_edge = true;
+  engine.SetConfig(config);
+  const auto pinned = engine.Snapshot();
+  assert(pinned->price_lines.size() == 2);
+  ExpectNear(pinned->visible_y_max, high);
+  ExpectNear(pinned->visible_y_min, low);
+  ExpectNear(pinned->price_lines[0].price, high + 1);
+  ExpectNear(pinned->price_lines[0].y, pinned->plot.top);
+  ExpectNear(pinned->price_lines[1].price, low - 1);
+  ExpectNear(pinned->price_lines[1].y, pinned->plot.bottom);
+  assert(ContentOf(*pinned) == ContentOf(*base));
+
+  // Exactly on the boundary the real stroke must still be drawn.
+  assert(engine.SetPriceLine({"above", high, "Top", "#FFFFFF", {}}));
+  const auto boundary = engine.Snapshot();
+  assert(boundary->price_lines.size() == 2);
+  assert(ContentOf(*boundary).size() > ContentOf(*base).size());
+  config.pin_price_lines_to_edge = false;
+  engine.SetConfig(config);
+  const auto unpinned = engine.Snapshot();
+  assert(unpinned->price_lines.size() == 1);
+  assert(ContentOf(*unpinned) == ContentOf(*boundary));
+  assert(engine.PriceLines().size() == 2);
+}
+
 void TestPriceLinesAndYAxisValueMapping() {
   ChartEngine engine;
   ChartConfig config;
@@ -1660,6 +1772,9 @@ void RunPanesTests() {
   TestSparseHistogramUsesVisibleMainIndices();
   TestSetConfigWithEquivalentValuesKeepsViewport();
   TestPaneLayoutEdgeCasesMatchHitTesting();
+  TestPriceHairlinesFollowDrawableScale();
+  TestPriceStrokePresentation();
+  TestPinnedPriceLines();
   TestPriceLinesAndYAxisValueMapping();
 }
 

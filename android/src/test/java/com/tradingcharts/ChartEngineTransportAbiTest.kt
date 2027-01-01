@@ -138,10 +138,43 @@ class ChartEngineTransportAbiTest {
             )
             .nativeNumbers()
 
-    assertEquals(51, payload.size)
+    assertEquals(69, payload.size)
+    assertEquals(0.0, payload[68], 0.0)
+    assertEquals(1.0, ChartConfig(allowMarkerOverlap = true).nativeNumbers()[68], 0.0)
+    assertEquals(0.0, payload[61], 0.0)
     assertEquals(0.0, payload[5], 0.0)
     assertEquals(123.0, payload[6], 0.0)
     assertEquals(0.0, payload[11], 0.0)
+  }
+
+  @Test
+  fun priceMarkerStyleAppendsToBaselinePayload() {
+    val level =
+        PriceMarkerConfig(
+            position = "left",
+            insetPx = 12f,
+            widthPx = 4f,
+            opacity = 0.5f,
+            lineStyle = 2,
+            lineColor = 0x123456,
+        )
+    val payload =
+        ChartConfig(
+                levelMarker = level,
+                pinPriceLinesToEdge = true,
+                currentMarker = PriceMarkerConfig(lineVisible = false),
+            )
+            .nativeNumbers()
+    assertEquals(0.0, payload[51], 0.0)
+    assertEquals(2.0, payload[56], 0.0)
+    assertEquals(4.0, payload[57], 0.0)
+    assertEquals(0.5, payload[58], 0.0)
+    assertEquals(1.0, payload[59], 0.0)
+    assertEquals(1.0, payload[60], 0.0)
+    assertEquals(1.0, payload[61], 0.0)
+    assertEquals(22f, level.badgeLeft(10f, 400f, 80f), 0f)
+    assertEquals(308f, level.copy(position = "right").badgeLeft(10f, 400f, 80f), 0f)
+    assertEquals(10f, level.badgeLeft(10f, 80f, 80f), 0f)
   }
 
   @Test

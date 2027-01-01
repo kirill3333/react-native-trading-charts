@@ -9,6 +9,9 @@ import {
   type OhlcCandle,
   type PriceLineOptions,
   type TradeEvent,
+  type TimeRange,
+  type TimeTarget,
+  type TimeResult,
 } from './types';
 
 export function assertChartId(chartId: string) {
@@ -264,10 +267,131 @@ export function packTrades(trades: ReadonlyArray<TradeEvent>): number[] {
   return packed;
 }
 
+function validateTime(value: number) {
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw new TypeError('Expected non-negative integer milliseconds');
+}
+
+// NavigationStatus in cpp/chart_engine.h. The existing snapshot ABI is untouched.
+function navigationResult([
+  status,
+  first,
+  second,
+]: readonly number[]): TimeResult {
+  switch (status) {
+    case 0:
+      if (first != null && second != null)
+        return { status: 'applied', timestamp: first, clamped: second === 1 };
+      break;
+    case 1:
+      return { status: 'empty' };
+    case 2:
+      return { status: 'gap' };
+    case 3:
+    case 4:
+      return { status: 'outsideData', side: status === 3 ? 'before' : 'after' };
+    case 5:
+      throw Object.assign(new Error('Target bar is outside the viewport'), {
+        code: 'E_BAR_NOT_VISIBLE',
+      });
+    case 6:
+      throw Object.assign(new Error('Crosshair is disabled'), {
+        code: 'E_CROSSHAIR_DISABLED',
+      });
+  }
+  throw new Error('Invalid navigation result');
+}
+
 export function createTradingCharts(
   nativeTradingCharts: NativeTradingChartsSpec
 ) {
+  async function targetBar(
+    chartId: string,
+    action: 'scrollToTime' | 'setCrosshair',
+    target: TimeTarget & { price?: number },
+    align = 'center'
+  ) {
+    assertChartId(chartId);
+    validateTime(target.timestamp);
+    const { snap = 'exact', maxDistanceMs } = target;
+    if (
+      target.price != null &&
+      (action !== 'setCrosshair' ||
+        snap !== 'exact' ||
+        !Number.isFinite(target.price))
+    )
+      throw new TypeError('Expected an exact event price');
+    if (snap !== 'exact' && snap !== 'nearest' && snap !== 'previous')
+      throw new TypeError('Invalid snap');
+    if (snap === 'exact' && maxDistanceMs !== undefined)
+      throw new TypeError('maxDistanceMs requires nearest or previous snap');
+    if (snap !== 'exact') validateTime(maxDistanceMs ?? -1);
+    if (!['start', 'center', 'end'].includes(align))
+      throw new TypeError('Invalid alignment');
+    return navigationResult(
+      await nativeTradingCharts.navigate(
+        chartId,
+        action,
+        target.timestamp,
+        target.price ?? maxDistanceMs ?? 0,
+        target.price != null ? 'event' : snap,
+        align
+      )
+    );
+  }
+  async function timeRange(
+    chartId: string,
+    range?: TimeRange
+  ): Promise<TimeRange | null> {
+    assertChartId(chartId);
+    if (range) {
+      validateTime(range.from);
+      validateTime(range.to);
+      if (range.from > range.to) throw new TypeError('Range must be ordered');
+    }
+    const [status, from, to] = await nativeTradingCharts.navigate(
+      chartId,
+      range ? 'setVisibleTimeRange' : 'getVisibleTimeRange',
+      range?.from ?? 0,
+      range?.to ?? 0,
+      'exact',
+      'center'
+    );
+    if (status === 1 || status === 2) return null;
+    if (status !== 0 || from == null || to == null)
+      throw new Error('Invalid time range result');
+    return { from, to };
+  }
   return {
+    getVisibleTimeRange(chartId: string) {
+      return timeRange(chartId);
+    },
+    async setVisibleTimeRange(chartId: string, range: TimeRange) {
+      if (!range) throw new TypeError('Expected a time range');
+      return timeRange(chartId, range);
+    },
+    async scrollToTime(
+      chartId: string,
+      target: TimeTarget & { align?: 'start' | 'center' | 'end' }
+    ) {
+      return targetBar(chartId, 'scrollToTime', target, target.align);
+    },
+    async setCrosshair(
+      chartId: string,
+      target: (TimeTarget & { price?: number }) | null
+    ): Promise<TimeResult | null> {
+      if (target !== null) return targetBar(chartId, 'setCrosshair', target);
+      assertChartId(chartId);
+      await nativeTradingCharts.navigate(
+        chartId,
+        'clearCrosshair',
+        0,
+        0,
+        'exact',
+        'center'
+      );
+      return null;
+    },
     addSeries(chartId: string, options: AdditionalChartSeriesOptions) {
       assertChartId(chartId);
       nativeTradingCharts.addSeries(

@@ -4,6 +4,11 @@
 import UIKit
 
 final class ChartInteractionController: NSObject, UIGestureRecognizerDelegate {
+  let levels: ChartLevelInteraction
+  var onDrawing: ((NativeDrawingEdit) -> Void)?
+  private var draggingDrawing = false
+  var onMarkerTap: ((CGPoint) -> Bool)?
+  var onPlotPress: ((CGPoint, ChartPlotValue) -> Void)?
   private weak var view: UIView?
   private let engine: ChartEngineClient
   private let momentum: ChartMomentumController
@@ -19,6 +24,20 @@ final class ChartInteractionController: NSObject, UIGestureRecognizerDelegate {
   private var crosshairGestureActive = false
   private var resizingSeparator: Int?
   private var yAxisPressEnabled = false
+  private var lastAxisTap: TimeInterval = 0
+  private var lastFeedbackTime: Double?
+  private lazy var feedback = UISelectionFeedbackGenerator()
+
+  func selectionChanged(_ frame: ChartRenderFrame) {
+    guard config.crosshair_haptics, crosshairPinned, frame.crosshairVisible else {
+      lastFeedbackTime = nil
+      return
+    }
+    if lastFeedbackTime != frame.selectedCandle.timestamp {
+      feedback.selectionChanged()
+      lastFeedbackTime = frame.selectedCandle.timestamp
+    }
+  }
 
   init(
     view: UIView,
@@ -28,6 +47,7 @@ final class ChartInteractionController: NSObject, UIGestureRecognizerDelegate {
     requestFrame: @escaping () -> Void,
     onYAxisPress: @escaping (CGPoint, String, String, Double) -> Void
   ) {
+    levels = ChartLevelInteraction(engine: engine, requestFrame: requestFrame)
     self.view = view
     self.engine = engine
     self.momentum = momentum
@@ -47,12 +67,14 @@ final class ChartInteractionController: NSObject, UIGestureRecognizerDelegate {
     self.panesResizable = panesResizable
   }
 
-  func resetCrosshair() {
-    crosshairPinned = false
+  func resetCrosshair(pinned: Bool = false) {
+    crosshairPinned = pinned
     crosshairGestureActive = false
   }
 
   func cancelInteraction() {
+    levels.cancel()
+    cancelDrawing()
     momentum.stop()
     scalingYAxis = false
     initialYAxisTouchY = nil
@@ -80,8 +102,40 @@ final class ChartInteractionController: NSObject, UIGestureRecognizerDelegate {
     view.addGestureRecognizer(tap)
   }
 
+  private func cancelDrawing() {
+    if draggingDrawing {
+      draggingDrawing = false
+      _ = engine.endDrawingDrag(commit: false)
+      requestFrame()
+    }
+  }
+
+  private func dragDrawing(_ gesture: UIPanGestureRecognizer, in view: UIView) -> Bool {
+    let point = gesture.location(in: view)
+    if gesture.state == .began && !crosshairPinned {
+      let delta = gesture.translation(in: view)
+      let start = CGPoint(x: point.x - delta.x, y: point.y - delta.y)
+      draggingDrawing = engine.beginDrawingDrag(start)
+      if draggingDrawing { momentum.stop() }
+    }
+    guard draggingDrawing else { return false }
+    if gesture.state == .cancelled || gesture.state == .failed {
+      cancelDrawing()
+      return true
+    }
+    if engine.moveDrawing(point) { requestFrame() }
+    if gesture.state == .ended {
+      draggingDrawing = false
+      let edit = engine.endDrawingDrag(commit: true)
+      if edit.id > 0 { onDrawing?(edit) }
+      requestFrame()
+    }
+    return true
+  }
+
   @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
     guard let view else { return }
+    if levels.pan(recognizer, in: view) || dragDrawing(recognizer, in: view) { return }
     switch recognizer.state {
     case .began:
       momentum.stop()
@@ -132,8 +186,9 @@ final class ChartInteractionController: NSObject, UIGestureRecognizerDelegate {
           events.priceScaleChanges.record(result)
           if result.stateChanged { requestFrame() }
         }
-      } else if config.allow_pan, engine.pan(Float(translation.x)) {
-        requestFrame()
+      } else {
+        let vertical = config.pan_y && engine.panY(Float(translation.y))
+        if (config.allow_pan && engine.pan(Float(translation.x))) || vertical { requestFrame() }
       }
     case .ended, .cancelled, .failed:
       initialYAxisTouchY = nil
@@ -159,6 +214,8 @@ final class ChartInteractionController: NSObject, UIGestureRecognizerDelegate {
 
   @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
     guard config.allow_zoom, let view else { return }
+    levels.cancel()
+    cancelDrawing()
     switch recognizer.state {
     case .began:
       suppressMomentum = true
@@ -185,7 +242,8 @@ final class ChartInteractionController: NSObject, UIGestureRecognizerDelegate {
     guard let view else { return }
     let point = recognizer.location(in: view)
     if recognizer.state == .began {
-      if !config.crosshair_enabled || (!crosshairPinned && !isPointInPlot(point, bounds: view.bounds)) {
+      if !config.crosshair_hold || !config.crosshair_enabled
+        || (!crosshairPinned && !isPointInPlot(point, bounds: view.bounds)) {
         crosshairGestureActive = false
         return
       }
@@ -209,12 +267,39 @@ final class ChartInteractionController: NSObject, UIGestureRecognizerDelegate {
   @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
     guard let view else { return }
     let point = recognizer.location(in: view)
+    if levels.tap(point) { return }
+    if config.pan_y, isPointInYAxis(point, bounds: view.bounds) {
+      let now = CACurrentMediaTime()
+      if now - lastAxisTap < 0.35 {
+        lastAxisTap = 0
+        resetCrosshair()
+        if engine.panY(0, reset: true) { requestFrame() }
+        return
+      }
+      lastAxisTap = now
+    }
     if yAxisPressEnabled, isPointInYAxis(point, bounds: view.bounds),
       let value = engine.yAxisValue(at: Float(point.y)) {
       onYAxisPress(point, value.paneId, value.priceScaleId, value.price)
       return
     }
-    if !crosshairPinned && (!config.crosshair_enabled || !isPointInPlot(point, bounds: view.bounds)) {
+    let drawing = engine.selectDrawing(point)
+    if drawing >= 0 {
+      momentum.stop()
+      resetCrosshair()
+      engine.setCrosshair(active: false, x: Float(point.x), y: Float(point.y))
+      var edit = NativeDrawingEdit()
+      edit.id = drawing
+      onDrawing?(edit)
+      requestFrame()
+      return
+    }
+    if onMarkerTap?(point) == true { return }
+    if let onPlotPress, let hit = engine.plotValue(x: Float(point.x), y: Float(point.y)) {
+      onPlotPress(point, hit)
+    }
+    if !crosshairPinned && (!config.crosshair_tap || !config.crosshair_enabled
+      || !isPointInPlot(point, bounds: view.bounds)) {
       return
     }
     if crosshairPinned {

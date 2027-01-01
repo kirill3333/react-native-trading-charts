@@ -5,6 +5,7 @@ import CxxStdlib
 import Foundation
 import TradingChartsCxx
 
+typealias NativeDrawingEdit = trading_charts.DrawingEdit
 typealias NativeColor = trading_charts.Color
 typealias NativeCandle = trading_charts.Candle
 typealias NativeAxisTick = trading_charts.AxisTick
@@ -14,6 +15,7 @@ typealias NativeCrosshairSeriesValue = trading_charts.CrosshairSeriesValue
 typealias NativePriceExtremum = trading_charts.PriceExtremum
 typealias NativePriceLine = trading_charts.PriceLine
 typealias NativePriceLineSnapshot = trading_charts.PriceLineSnapshot
+typealias NativePriceStroke = trading_charts.PriceStroke
 typealias NativeChartConfig = trading_charts.ChartConfig
 typealias NativePaneConfig = trading_charts.PaneConfig
 typealias NativeSeriesConfig = trading_charts.SeriesConfig
@@ -33,6 +35,14 @@ typealias NativeTransitionVector = trading_charts.swift_interop.TransitionVector
 typealias NativeTradingSession = trading_charts.TradingSessionConfig
 typealias NativeCivilDate = trading_charts.CivilDate
 typealias NativeTimeZoneTransition = trading_charts.TimeZoneTransition
+
+struct ChartPlotValue {
+  let paneId: String
+  let priceScaleId: String
+  let value: Double
+  let timestamp: Double
+  let barTimestamp: Double
+}
 
 struct PriceLineValue {
   let id: String
@@ -81,6 +91,7 @@ struct ChartRenderFrame {
   var visibleYMax: Double { handle.VisibleYMax() }
   var yAxisScale: Double { handle.YAxisScale() }
   var currentPrice: Double { handle.CurrentPrice() }
+  var crosshairTime: Double { handle.CrosshairTime() }
   var crosshairPrice: Double { handle.CrosshairPrice() }
   var selectedChange: Double { handle.SelectedChange() }
   var selectedChangePercent: Double { handle.SelectedChangePercent() }
@@ -109,6 +120,7 @@ struct ChartRenderFrame {
 
   var contentFloatCount: Int { Int(handle.ContentFloatCount()) }
   var triangleFloatCount: Int { Int(handle.TriangleFloatCount()) }
+  var instanceMask: UInt32 { handle.InstanceMask() }
   var drawBatchCount: Int { Int(handle.DrawBatchCount()) }
 
   enum PrimitiveKind { case triangles, ring, paletteRect, candle, stroke, sdfCandle, fillSpan }
@@ -151,6 +163,12 @@ struct ChartRenderFrame {
   var paneCount: Int { Int(handle.PaneCount()) }
   var indicatorLegendCount: Int { Int(handle.IndicatorLegendCount()) }
   var crosshairSeriesValueCount: Int { Int(handle.CrosshairSeriesValueCount()) }
+  var markerCount: Int { Int(handle.MarkerCount()) }
+  func marker(at index: Int) -> (index: Int, center: CGPoint) {
+    let point = handle.MarkerAt(index)
+    return (Int(point.index), CGPoint(x: CGFloat(point.x), y: CGFloat(point.y)))
+  }
+
   var priceLineCount: Int { Int(handle.PriceLineCount()) }
 
   func xTick(at index: Int) -> NativeAxisTick { handle.XTickAt(index) }
@@ -165,6 +183,11 @@ struct ChartRenderFrame {
   func crosshairSeriesValue(at index: Int) -> NativeCrosshairSeriesValue {
     handle.CrosshairSeriesValueAt(index)
   }
+  func matchesLineLabels(_ other: ChartRenderFrame) -> Bool {
+    plot.left == other.plot.left && plot.right == other.plot.right && handle.MatchesLineLabels(other.handle)
+  }
+
+  func priceLineY(at index: Int) -> Float { handle.PriceLineY(index) }
   func priceLine(at index: Int) -> NativePriceLineSnapshot { handle.PriceLineAt(index) }
 
   func withContentVertices<Result>(
@@ -197,6 +220,8 @@ final class ChartEngineClient {
       rings, paletteRects, candles, strokes, sdfCandles, fillSpans, crosshairInstances
     )
   }
+
+  func disableInstancing() { handle.DisableInstancing() }
 
   func applyConfiguration(_ configuration: ResolvedChartConfiguration) -> NativeUpdateStatus {
     var series = trading_charts.swift_interop.SeriesVector()
@@ -248,6 +273,28 @@ final class ChartEngineClient {
     handle.SetPaneHeight(std.string(paneId), weight)
   }
 
+  func selectDrawing(_ point: CGPoint) -> Int32 {
+    handle.SelectDrawing(Float(point.x), Float(point.y))
+  }
+
+  func beginDrawingDrag(_ point: CGPoint) -> Bool {
+    handle.BeginDrawingDrag(Float(point.x), Float(point.y))
+  }
+
+  func moveDrawing(_ point: CGPoint) -> Bool {
+    handle.MoveDrawing(Float(point.x), Float(point.y))
+  }
+
+  func endDrawingDrag(commit: Bool) -> NativeDrawingEdit { handle.EndDrawingDrag(commit) }
+
+  func setDrawings(_ values: [Double]) -> Bool {
+    values.withUnsafeBufferPointer { handle.SetDrawings($0.baseAddress, $0.count) }
+  }
+
+  func setMarkerAnchors(_ values: [Double]) -> Bool {
+    values.withUnsafeBufferPointer { handle.SetMarkerAnchors($0.baseAddress, $0.count) }
+  }
+
   @discardableResult
   func setPriceLine(id: String, price: Double, label: String, colorHex: String) -> Bool {
     var line = NativePriceLine()
@@ -260,6 +307,12 @@ final class ChartEngineClient {
   }
 
   @discardableResult
+  func preview(_ id: String, expected: Double, price: Double, active: Bool) -> Bool {
+    handle.PreviewLevel(nativeString(id), expected, price, active)
+  }
+
+  func levelStyle(_ id: String, stroke: Int) -> Bool { handle.SetLevelStyle(nativeString(id), Int32(stroke)) }
+
   func removePriceLine(_ id: String) -> Bool { handle.RemovePriceLine(nativeString(id)) }
 
   @discardableResult
@@ -319,6 +372,7 @@ final class ChartEngineClient {
 
   func clear() { handle.Clear() }
   func resetForReuse() { handle.ResetForReuse() }
+  func panY(_ delta: Float, reset: Bool = false) -> Bool { handle.PanY(delta, reset) }
   func pan(_ delta: Float) -> Bool { handle.Pan(delta) }
   func zoom(_ scale: Double, focusX: Float) -> Bool { handle.Zoom(scale, focusX) }
   func zoomAtRightEdge(_ scale: Double) { handle.ZoomAtRightEdge(scale) }
@@ -335,6 +389,23 @@ final class ChartEngineClient {
     return ChartScaleYResult(stateChanged: result.state_changed, priceScaleChange: change)
   }
   func fitContent() { handle.FitContent() }
+
+  var revision: UInt64 { handle.Revision() }
+
+  func navigate(_ action: String, first: Double, second: Double, snap: String, align: String) -> [NSNumber] {
+    let result = handle.Navigate(nativeString(action), first, second, nativeString(snap), nativeString(align))
+    return [NSNumber(value: result.Code()), NSNumber(value: result.first), NSNumber(value: result.second)]
+  }
+
+  func plotValue(x: Float, y: Float) -> ChartPlotValue? {
+    let hit = handle.PlotValueAt(x, y)
+    guard hit.valid else { return nil }
+    let pane = snapshot().pane(at: Int(hit.pane_index))
+    return ChartPlotValue(
+      paneId: String(pane.pane_id), priceScaleId: String(pane.price_scale_id),
+      value: hit.value, timestamp: hit.timestamp, barTimestamp: hit.bar_timestamp
+    )
+  }
   func setCrosshair(active: Bool, x: Float, y: Float) {
     handle.SetCrosshair(active, x, y)
   }

@@ -4,6 +4,7 @@ import { type Spec as NativeTradingChartsSpec } from '../NativeTradingCharts';
 import { createTradeBatcherWithNativeModule } from '../tradeBatcher';
 
 export const mockNativeModule = {
+  navigate: jest.fn<NativeTradingChartsSpec['navigate']>(),
   setHistory: jest.fn<NativeTradingChartsSpec['setHistory']>(),
   prependHistory: jest.fn<NativeTradingChartsSpec['prependHistory']>(),
   updateCandle: jest.fn<NativeTradingChartsSpec['updateCandle']>(),

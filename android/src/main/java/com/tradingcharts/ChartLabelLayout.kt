@@ -109,13 +109,24 @@ internal class ChartLabelLayout(private val resources: Resources) {
   private lateinit var tooltipHeaderDateFormat: SimpleDateFormat
   private val maximumLabelCache = ExtremumLabelCache()
   private val minimumLabelCache = ExtremumLabelCache()
-  private var tooltipLayout: TooltipLayout? = null
-  private var tooltipCandle: DoubleArray? = null
-  private var tooltipConfig: ChartConfig? = null
-  private var tooltipChangeBits = 0L
-  private var tooltipChangePercentBits = 0L
-  private var tooltipAmplitudePercentBits = 0L
-  private var tooltipPercentagesValid = false
+
+  private class CachedTooltip(frame: ChartSnapshot, val layout: TooltipLayout) {
+    private val candle = frame.selectedCandle.copyOf()
+    private val change = frame.selectedChange.toBits()
+    private val percent = frame.selectedChangePercent.toBits()
+    private val amplitude = frame.selectedAmplitudePercent.toBits()
+    private val valid = frame.selectedPercentagesValid
+
+    fun matches(frame: ChartSnapshot) =
+        candle.contentEquals(frame.selectedCandle) &&
+            change == frame.selectedChange.toBits() &&
+            percent == frame.selectedChangePercent.toBits() &&
+            amplitude == frame.selectedAmplitudePercent.toBits() &&
+            valid == frame.selectedPercentagesValid
+  }
+
+  private val tooltips = BoundedCache<Long, CachedTooltip>(96)
+  private val inlineCursor = RectF()
   // Axis/badge label caches are bounded for long-running pan/zoom sessions and
   // invalidated in prepare() on any config change.
   private val xLabelCache = BoundedCache<Long, AxisLabel>(MAX_X_LABEL_CACHE_SIZE)
@@ -126,8 +137,14 @@ internal class ChartLabelLayout(private val resources: Resources) {
   private val priceLineCache = BoundedCache<String, PriceLineContent>(256)
   private var timeBadgeLabel: AxisLabel? = null
   private var timeBadgeBits = 0L
+  private var currentTitle: AxisLabel? = null
   private var currentPriceLabel: AxisLabel? = null
   private var currentPriceBits = 0L
+  private val priceRows = PriceRows(2f * density)
+  private var levelStart = 0
+  private var priceY = 0f
+  private val titleBounds = ArrayList<RectF>()
+  private var titleCount = 0
   private val scratchDate = Date(0L)
   private val scratchRect = RectF()
   private val scratchBorderRect = RectF()
@@ -147,6 +164,12 @@ internal class ChartLabelLayout(private val resources: Resources) {
     applyTextStyle(crosshairPriceTextPaint, config.crosshairPriceTextStyle, 10.5f, true)
     applyTextStyle(crosshairTimeTextPaint, config.crosshairTimeTextStyle, 10.5f, true)
     applyTextStyle(priceLineLabelPaint, config.yAxisTextStyle, 10.5f, false)
+    currentTitle =
+        config.currentMarker.title
+            .takeIf { it.isNotEmpty() }
+            ?.let {
+              AxisLabel(it, priceLineLabelPaint.measureText(it))
+            }
     applyTextStyle(priceLinePricePaint, config.currentPriceTextStyle, 10.5f, true)
     applyTextStyle(tooltipHeaderPaint, config.tooltipHeaderTextStyle, 11f, false)
     applyTextStyle(tooltipLabelPaint, config.tooltipLabelTextStyle, 11f, false)
@@ -197,8 +220,8 @@ internal class ChartLabelLayout(private val resources: Resources) {
         )
     crosshairTimeDateFormat = safeDateFormat(config.crosshairTimeDateFormat, "d MMM yyyy HH:mm:ss")
     tooltipHeaderDateFormat = safeDateFormat(config.tooltipHeaderDateFormat, "d MMM yyyy HH:mm:ss")
-    tooltipLayout = null
-    tooltipConfig = null
+    tooltips.clear()
+    inlineCursor.setEmpty()
     maximumLabelCache.hasValue = false
     minimumLabelCache.hasValue = false
     xLabelCache.clear()
@@ -366,8 +389,35 @@ internal class ChartLabelLayout(private val resources: Resources) {
     extremumBackgroundPaint.color = config.extremaBackgroundColor
   }
 
+  private fun LabelPaint.textHeight() = metrics.descent - metrics.ascent
+
+  fun placePrices(frame: ChartSnapshot) {
+    val level = frame.config.levelMarker
+    val caption = frame.config.currentMarker.showTitle && currentTitle != null
+    levelStart =
+        if (frame.currentPriceVisible && (frame.config.showCurrentPriceLabel || caption)) 1 else 0
+    currentAxis =
+        levelStart == 1 &&
+            frame.config.showCurrentPriceLabel &&
+            frame.config.currentMarker.position == "axis"
+    levelAxis = level.showPrice && level.position == "axis"
+    currentHalf = currentPriceTextPaint.textHeight() / 2 + density
+    val count = if (level.showPrice || level.showTitle) frame.priceLines.size else 0
+    val height =
+        maxOf(
+            20f * density,
+            priceLinePricePaint.textHeight() + 6f * density,
+            priceLineLabelPaint.textHeight() + 4f * density,
+        )
+    priceRows.arrange(count + levelStart, frame.plotTop, frame.plotBottom, height) {
+      if (it < levelStart) frame.currentPriceY else frame.priceLines[it - levelStart].y
+    }
+    priceY = if (levelStart > 0 && priceRows.count > 0) priceRows[0] else frame.currentPriceY
+  }
+
   fun drawAll(canvas: ChartLabelSink, frame: ChartSnapshot) {
     prepareLabels(frame.config)
+    placePrices(frame)
     drawXAxis(canvas, frame)
     drawYAxes(canvas, frame)
     drawIndicatorLegends(canvas, frame)
@@ -378,15 +428,27 @@ internal class ChartLabelLayout(private val resources: Resources) {
 
   fun drawDecorations(canvas: ChartLabelSink, frame: ChartSnapshot) {
     val config = frame.config
+    titleCount = 0
     drawPriceLines(canvas, frame)
     if (frame.currentPriceVisible && config.showCurrentPriceLabel) {
       canvas.drawBadge(
           frame,
           currentPriceLabel(frame),
-          frame.currentPriceY,
+          priceY,
           colorFromFloats(frame.currentPriceLabelColor),
           currentPriceBadge = true,
       )
+    }
+    if (frame.currentPriceVisible) {
+      currentTitle?.let {
+        val badgeWidth =
+            if (config.showCurrentPriceLabel) {
+              currentBadgeWidth(config, currentPriceLabel(frame))
+            } else 0f
+        priceLineLabelPaint.color =
+            config.currentMarker.titleColor ?: colorFromFloats(frame.currentPriceLabelColor)
+        canvas.drawPriceTitle(frame, config.currentMarker, it, priceY, badgeWidth)
+      }
     }
     drawExtremum(canvas, frame.visibleMaximum, frame, maximumLabelCache)
     drawExtremum(canvas, frame.visibleMinimum, frame, minimumLabelCache)
@@ -402,51 +464,74 @@ internal class ChartLabelLayout(private val resources: Resources) {
     }
   }
 
+  // Reuse the UI layout cache and the exact label metrics on touch only.
+  fun levelAt(
+      sink: ChartLabelSink,
+      frame: ChartSnapshot,
+      x: Float,
+      y: Float,
+      ids: Set<String>,
+  ): PriceLineSnapshot? {
+    prepareLabels(frame.config)
+    placePrices(frame)
+    val formatter =
+        frame.panes.firstOrNull()?.priceScaleId?.let(paneValueFormats::get) ?: yAxisValueFormat
+    val marker = frame.config.levelMarker
+    var best: PriceLineSnapshot? = null
+    var distance = Float.MAX_VALUE
+    frame.priceLines.forEachIndexed { index, line ->
+      if (line.id !in ids || index + levelStart >= priceRows.count) return@forEachIndexed
+      val center = priceRows[index + levelStart]
+      val delta = kotlin.math.abs(y - center)
+      if (delta > 13 * density || delta >= distance) return@forEachIndexed
+      val content = priceLineContent(line, formatter)
+      val width =
+          if (marker.showPrice) min(frame.config.yAxisWidth, content.price.width + 12 * density)
+          else 0f
+      val left = marker.badgeLeft(frame.plotLeft, frame.plotRight, width)
+      titleCount = 0
+      sink.drawPriceTitle(frame, marker, content.label, center, width)
+      val badge = width > 0f && x in (left - 6 * density)..(left + width + 6 * density)
+      val title =
+          titleCount > 0 && x in (scratchRect.left - 5 * density)..(scratchRect.right + 5 * density)
+      if (badge || title) {
+        best = line
+        distance = delta
+      }
+    }
+    return best
+  }
+
   private fun drawPriceLines(canvas: ChartLabelSink, frame: ChartSnapshot) {
     if (frame.priceLines.isEmpty()) return
     val formatter =
         frame.panes.firstOrNull()?.priceScaleId?.let(paneValueFormats::get) ?: yAxisValueFormat
-    frame.priceLines.forEach { line ->
+    frame.priceLines.forEachIndexed { index, line ->
+      if (index + levelStart >= priceRows.count) return
       val content = priceLineContent(line, formatter)
-      priceLineLabelPaint.color = line.color
       priceLinePricePaint.color = contrastingTextColor(line.color)
 
-      val labelWidth = content.label.width + 8f * density
-      val labelHeight =
-          max(
-              18f * density,
-              priceLineLabelPaint.metrics.descent - priceLineLabelPaint.metrics.ascent +
-                  4f * density,
-          )
-      val labelLeft = max(frame.plotLeft, frame.plotRight - labelWidth - 8f * density)
-      val labelTop =
-          (line.y - labelHeight / 2f).coerceIn(
-              frame.plotTop,
-              max(frame.plotTop, frame.plotBottom - labelHeight),
-          )
-      scratchRect.set(labelLeft, labelTop, labelLeft + labelWidth, labelTop + labelHeight)
-      fillPaint.color = frame.config.backgroundColor
-      canvas.drawBox(scratchRect, 0f, fillPaint)
-      canvas.drawText(
-          content.label.text,
-          scratchRect.left + 4f * density,
-          centeredBaseline(scratchRect.centerY(), priceLineLabelPaint),
-          priceLineLabelPaint,
-      )
-
+      val marker = frame.config.levelMarker
+      val badgeWidth = min(frame.config.yAxisWidth, content.price.width + 12f * density)
       val badgeHeight =
           max(
               20f * density,
               priceLinePricePaint.metrics.descent - priceLinePricePaint.metrics.ascent +
                   6f * density,
           )
-      val badgeWidth = min(frame.config.yAxisWidth, content.price.width + 12f * density)
-      val badgeY =
-          line.y.coerceIn(
-              badgeHeight / 2f,
-              max(badgeHeight / 2f, frame.height - badgeHeight / 2f),
-          )
-      val badgeLeft = frame.plotRight
+      val badgeY = priceRows[index + levelStart]
+      priceLineLabelPaint.color = marker.titleColor ?: line.color
+      canvas.drawPriceTitle(
+          frame,
+          marker,
+          content.label,
+          badgeY,
+          if (marker.showPrice) badgeWidth else 0f,
+      )
+      if (!marker.showPrice) return@forEachIndexed
+      val badgeLeft = marker.badgeLeft(frame.plotLeft, frame.plotRight, badgeWidth)
+      fillPaint.color = line.color
+      canvas.linkBadge(badgeLeft, badgeWidth, badgeY, badgeHeight, line.y)
       scratchRect.set(
           badgeLeft,
           badgeY - badgeHeight / 2f,
@@ -466,6 +551,47 @@ internal class ChartLabelLayout(private val resources: Resources) {
           priceLinePricePaint,
       )
     }
+  }
+
+  private fun ChartLabelSink.drawPriceTitle(
+      frame: ChartSnapshot,
+      marker: PriceMarkerConfig,
+      label: AxisLabel,
+      y: Float,
+      badgeWidth: Float,
+  ) {
+    if (!marker.showTitle) return
+    val width = label.width + 8f * density
+    val badgeX = marker.badgeLeft(frame.plotLeft, frame.plotRight, badgeWidth)
+    val start =
+        if (marker.position == "left" && badgeWidth > 0) badgeX + badgeWidth else frame.plotLeft
+    val end = if (marker.position == "right" && badgeWidth > 0) badgeX else frame.plotRight
+    if (end - start < width) return
+    val preferred =
+        when (marker.align) {
+          "left" -> start + 8f * density
+          "center" -> (frame.plotLeft + frame.plotRight - width) / 2f
+          else -> end - width - 8f * density
+        }
+    val left = preferred.coerceIn(start, max(start, end - width))
+    val height =
+        max(
+            18f * density,
+            priceLineLabelPaint.metrics.descent - priceLineLabelPaint.metrics.ascent + 4f * density,
+        )
+    val top =
+        (y - height / 2f).coerceIn(frame.plotTop, max(frame.plotTop, frame.plotBottom - height))
+    scratchRect.set(left, top, left + width, top + height)
+    if (titleCount == titleBounds.size) titleBounds.add(RectF())
+    titleBounds[titleCount++].set(scratchRect)
+    fillPaint.color = frame.config.backgroundColor
+    drawBox(scratchRect, 0f, fillPaint)
+    drawText(
+        label.text,
+        left + 4f * density,
+        centeredBaseline(scratchRect.centerY(), priceLineLabelPaint),
+        priceLineLabelPaint,
+    )
   }
 
   private fun priceLineContent(
@@ -501,21 +627,23 @@ internal class ChartLabelLayout(private val resources: Resources) {
     }
   }
 
+  fun crosshairPriceText(frame: ChartSnapshot): String {
+    val index = frame.activePaneIndex.coerceIn(0, frame.panes.lastIndex.coerceAtLeast(0))
+    val pane = frame.panes.getOrNull(index)
+    if (pane?.volumeFormat == true) {
+      val format = paneVolumeFormats[pane.priceScaleId] ?: volumeFormat
+      return formatVolume(frame.crosshairPrice, format)
+    }
+    val format =
+        if (index == 0 || pane == null) crosshairPriceValueFormat
+        else paneValueFormats[pane.priceScaleId] ?: crosshairPriceValueFormat
+    return formatValue(frame.crosshairPrice, format)
+  }
+
   fun drawCrosshairPrice(canvas: ChartLabelSink, frame: ChartSnapshot) {
+    inlineCursor.setEmpty()
     if (!frame.crosshairVisible) return
-    val activePane = frame.panes.getOrNull(frame.activePaneIndex) ?: frame.panes.firstOrNull()
-    val priceText =
-        if (activePane?.volumeFormat == true) {
-          formatVolume(
-              frame.crosshairPrice,
-              paneVolumeFormats[activePane.priceScaleId] ?: volumeFormat,
-          )
-        } else {
-          formatValue(
-              frame.crosshairPrice,
-              activePane?.let { paneValueFormats[it.priceScaleId] } ?: crosshairPriceValueFormat,
-          )
-        }
+    val priceText = crosshairPriceText(frame)
     canvas.drawBadge(
         frame,
         AxisLabel(priceText, crosshairPriceTextPaint.measureText(priceText)),
@@ -525,12 +653,33 @@ internal class ChartLabelLayout(private val resources: Resources) {
     )
   }
 
+  private var currentAxis = false
+  private var levelAxis = false
+  private var currentHalf = 0f
+
+  private fun axisCovered(top: Float, bottom: Float): Boolean =
+      (currentAxis && top < priceY + currentHalf && bottom > priceY - currentHalf) ||
+          (levelAxis && priceRows.covers(top, bottom, levelStart))
+
+  private fun cursorCovered(frame: ChartSnapshot, top: Float, bottom: Float): Boolean {
+    if (!frame.crosshairVisible || cursorInline(frame)) return false
+    val half = crosshairPriceTextPaint.textHeight() / 2 + density
+    return top < frame.crosshairY + half && bottom > frame.crosshairY - half
+  }
+
+  fun cursorInline(frame: ChartSnapshot): Boolean {
+    val half = crosshairPriceTextPaint.textHeight() / 2
+    return frame.crosshairVisible && axisCovered(frame.crosshairY - half, frame.crosshairY + half)
+  }
+
   fun drawXAxis(canvas: ChartLabelSink, frame: ChartSnapshot) {
     if (!frame.config.showXAxis) return
     val xAxisTop = frame.panes.lastOrNull()?.plotBottom ?: frame.plotBottom
     var lastRight = -Float.MAX_VALUE
     val formatIndex = timeFormatIndex(frame)
     val formatter = axisDateFormats[formatIndex]
+    val width = if (frame.crosshairVisible) timeLabel(frame).width + 12f * density else 0f
+    val left = max(frame.plotLeft, min(frame.plotRight - width, frame.crosshairX - width / 2f))
     frame.xTicks.forEach { tick ->
       val key = 31L * tick.value.toBits() + formatIndex
       val label =
@@ -540,7 +689,13 @@ internal class ChartLabelLayout(private val resources: Resources) {
           }
       val x = max(2f, min(frame.width - label.width - 2f, tick.position - label.width / 2f))
       if (x >= lastRight + 8f * density) {
-        canvas.drawText(label.text, x, xAxisTop + 16f * density, xAxisPaint)
+        if (
+            !frame.crosshairVisible ||
+                x + label.width + 2 * density <= left ||
+                x >= left + width + 2 * density
+        ) {
+          canvas.drawText(label.text, x, xAxisTop + 16f * density, xAxisPaint)
+        }
         lastRight = x + label.width
       }
     }
@@ -557,11 +712,17 @@ internal class ChartLabelLayout(private val resources: Resources) {
             BoundedCache(MAX_Y_LABEL_CACHE_SIZE)
           }
       canvas.withClip(0f, pane.plotTop, frame.width, pane.plotBottom) {
-        pane.yTicks.forEach { tick ->
+        pane.yTicks.forEach tickLoop@{ tick ->
+          val baseline = yAxisBaseline(tick, pane)
+          val top = baseline + yAxisPaint.metrics.ascent
+          val bottom = baseline + yAxisPaint.metrics.descent
+          if (axisCovered(top, bottom) || cursorCovered(frame, top, bottom)) return@tickLoop
           val label =
               paneCache.getOrPut(tick.value.toBits()) {
                 val text =
-                    if (pane.volumeFormat) {
+                    if (frame.config.referencePrice > 0 && pane === frame.panes.first()) {
+                      String.format(java.util.Locale.ROOT, "%.2f%%", tick.value)
+                    } else if (pane.volumeFormat) {
                       formatVolume(tick.value, volumeFormatter ?: volumeFormat)
                     } else {
                       formatValue(tick.value, valueFormatter)
@@ -569,7 +730,7 @@ internal class ChartLabelLayout(private val resources: Resources) {
                 AxisLabel(text, yAxisPaint.measureText(text))
               }
           val x = pane.plotRight + 6f * density
-          canvas.drawText(label.text, x, yAxisBaseline(tick, pane), yAxisPaint)
+          canvas.drawText(label.text, x, baseline, yAxisPaint)
         }
       }
     }
@@ -690,6 +851,36 @@ internal class ChartLabelLayout(private val resources: Resources) {
   private fun centeredBaseline(y: Float, paint: LabelPaint) =
       y - (paint.metrics.ascent + paint.metrics.descent) / 2f
 
+  private fun currentBadgeWidth(config: ChartConfig, label: AxisLabel): Float {
+    val padding = if (config.currentMarker.position == "axis") 0f else 12f * density
+    return min(config.yAxisWidth, label.width + padding)
+  }
+
+  private fun titleOnLeft(right: Float, y: Float, half: Float): Boolean {
+    for (i in 0 until titleCount) {
+      val title = titleBounds[i]
+      if (title.left < right && title.top < y + half && title.bottom > y - half) return true
+    }
+    return false
+  }
+
+  private fun ChartLabelSink.linkBadge(
+      x: Float,
+      width: Float,
+      center: Float,
+      height: Float,
+      anchor: Float,
+  ) {
+    if (abs(center - anchor) <= height / 2) return
+    val left = x < width
+    val edge = if (left) x + width else x
+    val spine = edge + (if (left) 3f else -3f) * density
+    scratchRect.set(spine, min(anchor, center), spine + density, max(anchor, center))
+    drawBox(scratchRect, 0f, fillPaint)
+    scratchRect.set(min(edge, spine), center, max(edge, spine) + density, center + density)
+    drawBox(scratchRect, 0f, fillPaint)
+  }
+
   private fun ChartLabelSink.drawBadge(
       frame: ChartSnapshot,
       label: AxisLabel,
@@ -700,25 +891,40 @@ internal class ChartLabelLayout(private val resources: Resources) {
     val config = frame.config
     val textPaint = if (currentPriceBadge) currentPriceTextPaint else crosshairPriceTextPaint
     val border = if (currentPriceBadge) config.currentPriceBorder else config.crosshairPriceBorder
-    // Match the tight price badge bounds of the hardware Canvas.
-    val height = textPaint.metrics.descent - textPaint.metrics.ascent
+    // Keep the original tight fit on the axis and pad badges over the candles.
+    val inline = currentPriceBadge && config.currentMarker.position != "axis"
+    val textHeight = textPaint.metrics.descent - textPaint.metrics.ascent
+    val height = if (inline) max(20f * density, textHeight + 6f * density) else textHeight
     val halfHeight = height / 2f
     val badgeY = y.coerceIn(halfHeight, max(halfHeight, frame.height - halfHeight))
-    val width = min(config.yAxisWidth, label.width)
-    val x = frame.plotRight
+    val width =
+        if (currentPriceBadge) currentBadgeWidth(config, label)
+        else min(config.yAxisWidth, label.width)
+    val x =
+        if (currentPriceBadge) {
+          config.currentMarker.badgeLeft(frame.plotLeft, frame.plotRight, width)
+        } else if (cursorInline(frame)) {
+          val right = max(frame.plotLeft, frame.plotRight - width)
+          if (titleOnLeft(frame.plotLeft + width, badgeY, halfHeight)) right else frame.plotLeft
+        } else frame.plotRight
+    if (currentPriceBadge) {
+      fillPaint.color = backgroundColor
+      linkBadge(x, width, badgeY, height, frame.currentPriceY)
+    }
     val rect = scratchRect
     rect.set(x, badgeY - halfHeight, x + width, badgeY + halfHeight)
+    if (!currentPriceBadge && x < frame.plotRight) inlineCursor.set(rect)
     drawBackground(this, rect, backgroundColor, border)
     drawText(
         label.text,
-        rect.left,
+        if (inline) rect.centerX() - label.width / 2f else rect.left,
         centeredBaseline(rect.centerY(), textPaint),
         textPaint,
     )
   }
 
-  private fun drawTimeBadge(canvas: ChartLabelSink, frame: ChartSnapshot) {
-    val bits = frame.selectedCandle[0].toBits()
+  private fun timeLabel(frame: ChartSnapshot): AxisLabel {
+    val bits = frame.crosshairTime.toBits()
     val cached = timeBadgeLabel
     val label =
         if (cached != null && timeBadgeBits == bits) {
@@ -726,13 +932,18 @@ internal class ChartLabelLayout(private val resources: Resources) {
         } else {
           val text =
               crosshairTimeDateFormat.format(
-                  scratchDate.apply { time = frame.selectedCandle[0].toLong() }
+                  scratchDate.apply { time = frame.crosshairTime.toLong() }
               )
           AxisLabel(text, crosshairTimeTextPaint.measureText(text)).also {
             timeBadgeLabel = it
             timeBadgeBits = bits
           }
         }
+    return label
+  }
+
+  private fun drawTimeBadge(canvas: ChartLabelSink, frame: ChartSnapshot) {
+    val label = timeLabel(frame)
     val height =
         max(
             20f * density,
@@ -823,6 +1034,34 @@ internal class ChartLabelLayout(private val resources: Resources) {
     canvas.drawText(cache.text, x, baseline, extremaTextPaint)
   }
 
+  private fun tooltipOverlap(cursor: Float, x: Float, y: Float, layout: TooltipLayout): Float {
+    var overlap = if (cursor > x && cursor < x + layout.width) layout.height * 8f * density else 0f
+    for (index in 0 until legendBounds.size + titleCount) {
+      val bounds =
+          if (index < legendBounds.size) legendBounds[index]
+          else titleBounds[index - legendBounds.size]
+      val width = min(x + layout.width, bounds.right) - max(x, bounds.left)
+      val height = min(y + layout.height, bounds.bottom) - max(y, bounds.top)
+      overlap += max(0f, width) * max(0f, height)
+    }
+    return overlap
+  }
+
+  private fun tooltipX(
+      start: Boolean,
+      left: Float,
+      right: Float,
+      y: Float,
+      layout: TooltipLayout,
+  ): Float {
+    val x = if (start) left else right
+    if (!inlineCursor.intersects(x, y, x + layout.width, y + layout.height)) return x
+    val beside =
+        if (start) inlineCursor.right + 4f * density
+        else inlineCursor.left - 4f * density - layout.width
+    return if (beside in left..right) beside else x
+  }
+
   private fun tooltipRect(frame: ChartSnapshot, layout: TooltipLayout): RectF {
     val left = frame.plotLeft + 8f * density
     val right = max(left, frame.plotRight - layout.width - 8f * density)
@@ -830,19 +1069,21 @@ internal class ChartLabelLayout(private val resources: Resources) {
     val top = frame.plotTop + 8f * density
     val bottom = frame.panes.lastOrNull()?.plotBottom ?: frame.height
     var leastOverlap = Float.POSITIVE_INFINITY
-    for (row in -1 until legendBounds.size) {
+    for (row in -2 until legendBounds.size) {
       if (row >= 0 && legendBounds[row].isEmpty) continue
       val y =
-          if (row < 0) top
+          if (row == -2) top
+          else if (row == -1) max(top, bottom - layout.height)
           else max(top, min(legendBounds[row].bottom + 4f * density, bottom - layout.height))
       for (side in 0..1) {
-        val x = if ((side == 0) == preferLeft) left else right
-        var overlap = 0f
-        for (bounds in legendBounds) {
-          val width = min(x + layout.width, bounds.right) - max(x, bounds.left)
-          val height = min(y + layout.height, bounds.bottom) - max(y, bounds.top)
-          overlap += max(0f, width) * max(0f, height)
-        }
+        val x = tooltipX((side == 0) == preferLeft, left, right, y, layout)
+        // Prefer any placement clear of the relocated price badge.
+        val coversPrice = inlineCursor.intersects(x, y, x + layout.width, y + layout.height)
+        val overlap =
+            tooltipOverlap(frame.crosshairX, x, y, layout) +
+                (if (coversPrice)
+                    layout.width * layout.height * (legendBounds.size + titleCount + 2)
+                else 0f)
         if (overlap >= leastOverlap) continue
         scratchRect.set(x, y, x + layout.width, y + layout.height)
         if (overlap == 0f) return scratchRect
@@ -882,26 +1123,12 @@ internal class ChartLabelLayout(private val resources: Resources) {
 
   private fun prepareTooltipLayout(frame: ChartSnapshot): TooltipLayout {
     val c = frame.selectedCandle
-    val cached = tooltipLayout
-    if (cached != null && tooltipLayoutIsCurrent(frame, c)) return cached
-
-    val config = frame.config
-    val rows = buildTooltipRows(frame, c, config)
-    val layout = createTooltipLayout(c, rows, config)
-    cacheTooltipLayout(frame, c, config, layout)
+    val key = c[0].toBits()
+    val cached = tooltips[key]
+    if (cached != null && cached.matches(frame)) return cached.layout
+    val layout = createTooltipLayout(c, buildTooltipRows(frame, c, frame.config), frame.config)
+    tooltips[key] = CachedTooltip(frame, layout)
     return layout
-  }
-
-  private fun tooltipLayoutIsCurrent(frame: ChartSnapshot, candle: DoubleArray): Boolean {
-    if (tooltipConfig !== frame.config || tooltipCandle?.contentEquals(candle) != true) return false
-    if (
-        tooltipChangeBits != frame.selectedChange.toBits() ||
-            tooltipChangePercentBits != frame.selectedChangePercent.toBits()
-    ) {
-      return false
-    }
-    return tooltipAmplitudePercentBits == frame.selectedAmplitudePercent.toBits() &&
-        tooltipPercentagesValid == frame.selectedPercentagesValid
   }
 
   private fun buildTooltipRows(
@@ -1008,21 +1235,6 @@ internal class ChartLabelLayout(private val resources: Resources) {
         headerHeight,
         rowHeight,
     )
-  }
-
-  private fun cacheTooltipLayout(
-      frame: ChartSnapshot,
-      candle: DoubleArray,
-      config: ChartConfig,
-      layout: TooltipLayout,
-  ) {
-    tooltipLayout = layout
-    tooltipCandle = candle.copyOf()
-    tooltipConfig = config
-    tooltipChangeBits = frame.selectedChange.toBits()
-    tooltipChangePercentBits = frame.selectedChangePercent.toBits()
-    tooltipAmplitudePercentBits = frame.selectedAmplitudePercent.toBits()
-    tooltipPercentagesValid = frame.selectedPercentagesValid
   }
 
   private fun colorFromFloats(value: FloatArray) =

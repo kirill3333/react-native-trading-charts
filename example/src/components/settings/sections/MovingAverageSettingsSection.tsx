@@ -1,10 +1,11 @@
+import { useContext } from 'react';
 import { useChartSettingsStore } from '../../../stores/chartSettingsStore';
 import { patchLineSettings, readLineSettings } from '../../../lineSettings';
 import { LineAppearanceFields } from '../LineAppearanceFields';
 import { NumberSetting } from '../NumberSetting';
 import { SettingSegments } from '../SettingSegments';
 import { LegendSetting } from '../LegendSetting';
-import { SettingsSection } from '../SettingsSection';
+import { SettingsSection, StudyEditorContext } from '../SettingsSection';
 import { SettingSwitch } from '../SettingSwitch';
 import { VALUE_SOURCE_OPTIONS } from './settingsOptions';
 
@@ -40,6 +41,7 @@ export function MovingAverageSettingsSection({
 }: {
   kind: keyof typeof AVERAGES;
 }) {
+  const editing = useContext(StudyEditorContext);
   const settings = useChartSettingsStore((state) => state.settings);
   const updateSettings = useChartSettingsStore((state) => state.updateSettings);
   const config = AVERAGES[kind];
@@ -52,7 +54,7 @@ export function MovingAverageSettingsSection({
         value={settings[config.enabled]}
         onValueChange={(value) => updateSettings({ [config.enabled]: value })}
       />
-      {settings[config.enabled] && (
+      {(editing || settings[config.enabled]) && (
         <>
           <LegendSetting indicator={kind} />
           <NumberSetting

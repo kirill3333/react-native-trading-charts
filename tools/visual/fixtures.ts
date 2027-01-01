@@ -1,3 +1,4 @@
+import { encodeDrawings } from '../../src/drawings';
 import { resolveChartConfig } from '../../src/config';
 import { type TradingChartsViewProps } from '../../src/types';
 
@@ -51,10 +52,24 @@ function scene(
   return { name, config: JSON.stringify(config), scale, selection };
 }
 
+const anchor = (index: number, value: number) => ({
+  timestamp: history[index * 6]!,
+  value,
+});
+const geometryOnly = {
+  xAxis: { visible: false, spacing: 'logical' },
+  yAxis: { visible: false },
+  priceExtremes: { visible: false },
+  currentPrice: { visible: false },
+  appearance: {
+    priceLines: { label: { visible: false }, title: { visible: false } },
+  },
+} as const;
 const scenes = [
   scene(
     'candles',
     {
+      appearance: { priceLines: { pinToEdge: true } },
       panes: [
         {
           paneId: 'main',
@@ -198,6 +213,56 @@ const scenes = [
     2,
     [192, 265]
   ),
+  {
+    ...scene('drawing-tools', geometryOnly),
+    // SAFETY: encodeDrawings emits a flat numeric array for nonempty input.
+    drawings: JSON.parse(
+      encodeDrawings([
+        {
+          type: 'ray',
+          from: anchor(82, 99.6),
+          to: anchor(95, 100.3),
+          handles: true,
+        },
+        {
+          type: 'ruler',
+          from: anchor(87, 102),
+          to: anchor(98, 100),
+          color: '#FFB744',
+        },
+        {
+          type: 'zone',
+          from: anchor(104, 101),
+          to: anchor(122, 102.4),
+          opacity: 0.32,
+          color: '#21C485',
+        },
+        {
+          type: 'zone',
+          from: anchor(104, 101),
+          to: anchor(122, 100.2),
+          opacity: 0.32,
+          color: '#FF4762',
+        },
+        {
+          type: 'segment',
+          from: anchor(104, 101),
+          to: anchor(122, 101),
+          handles: true,
+        },
+      ])
+    ) as number[],
+  },
+  {
+    ...scene('range-studies', geometryOnly),
+    // SAFETY: encodeDrawings emits a flat numeric array for nonempty input.
+    drawings: JSON.parse(
+      encodeDrawings([], {
+        anchoredVwap: { from: anchor(84, 0).timestamp },
+        volumeProfile: { bins: 18, widthPercent: 40 },
+      })
+    ) as number[],
+  },
 ];
 
 export const fixtures = { width: 390, height: 320, history, scenes };

@@ -1,35 +1,16 @@
-import { useChartSettingsStore } from '../../../stores/chartSettingsStore';
-import { SettingSegments } from '../SettingSegments';
+import { useChartFields, toggle, segments, stepper } from '../SettingsFields';
 import { SettingsSection } from '../SettingsSection';
-import { SettingSwitch } from '../SettingSwitch';
 import { SPACING_OPTIONS } from './settingsOptions';
 
 export function XAxisSettingsSection() {
-  const settings = useChartSettingsStore((state) => state.settings);
-  const updateSettings = useChartSettingsStore((state) => state.updateSettings);
-
+  const { settings, field } = useChartFields();
+  const hidden = !settings.xAxisVisible;
   return (
     <SettingsSection title="X axis">
-      <SettingSwitch
-        label="Visible"
-        onValueChange={(xAxisVisible) => updateSettings({ xAxisVisible })}
-        value={settings.xAxisVisible}
-      />
-      <SettingSwitch
-        disabled={!settings.xAxisVisible}
-        label="Show seconds"
-        onValueChange={(xAxisShowSeconds) =>
-          updateSettings({ xAxisShowSeconds })
-        }
-        value={settings.xAxisShowSeconds}
-      />
-      <SettingSegments
-        disabled={!settings.xAxisVisible}
-        label="Spacing"
-        onValueChange={(xAxisSpacing) => updateSettings({ xAxisSpacing })}
-        options={SPACING_OPTIONS}
-        value={settings.xAxisSpacing}
-      />
+      {toggle('Visible', field('xAxisVisible'))}
+      {toggle('Show seconds', field('xAxisShowSeconds', hidden))}
+      {segments('Spacing', field('xAxisSpacing', hidden), SPACING_OPTIONS)}
+      {stepper('Right padding', field('rightPadding'), 0, 20, 0.5, ' bars')}
     </SettingsSection>
   );
 }

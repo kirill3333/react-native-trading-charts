@@ -43,6 +43,38 @@ export type PriceScaleChangeNativeEvent = Readonly<{
   scale: CodegenTypes.Double;
 }>;
 
+export type PriceLineNativeEvent = Readonly<{
+  id: string;
+  price: CodegenTypes.Double;
+  proposedPrice: CodegenTypes.Double;
+  dragged: boolean;
+}>;
+
+export type MarkerPressNativeEvent = Readonly<{
+  timestamp: CodegenTypes.Double;
+  idsJson: string;
+}>;
+
+export type DrawingNativeEvent = Readonly<{
+  id: CodegenTypes.Int32;
+  part: CodegenTypes.Int32;
+  time: CodegenTypes.Double;
+  value: CodegenTypes.Double;
+  dt: CodegenTypes.Double;
+  dv: CodegenTypes.Double;
+  factor: CodegenTypes.Double;
+}>;
+
+export type PlotPressNativeEvent = Readonly<{
+  paneId: string;
+  priceScaleId: string;
+  x: CodegenTypes.Double;
+  y: CodegenTypes.Double;
+  value: CodegenTypes.Double;
+  timestamp: CodegenTypes.Double;
+  barTimestamp: CodegenTypes.Double;
+}>;
+
 export type YAxisPressNativeEvent = Readonly<{
   x: CodegenTypes.Double;
   y: CodegenTypes.Double;
@@ -54,7 +86,18 @@ export type YAxisPressNativeEvent = Readonly<{
 export interface NativeProps extends ViewProps {
   chartId: string;
   configJson: string;
+  priceLineRulesJson?: string;
+  drawingsJson?: string;
+  onDrawingInteraction?: CodegenTypes.DirectEventHandler<DrawingNativeEvent>;
+  onPriceLineInteraction?: CodegenTypes.DirectEventHandler<PriceLineNativeEvent>;
+  markersJson?: string;
+  markerPressEnabled?: boolean;
+  suppressSelectionEvents?: boolean;
+  suppressPriceScaleEvents?: boolean;
+  onMarkerPress?: CodegenTypes.DirectEventHandler<MarkerPressNativeEvent>;
   yAxisPressEnabled: boolean;
+  plotPressEnabled: boolean;
+  onPlotPress?: CodegenTypes.DirectEventHandler<PlotPressNativeEvent>;
   onVisibleRangeChange?: CodegenTypes.DirectEventHandler<VisibleRangeChangeNativeEvent>;
   onScaleChange?: CodegenTypes.DirectEventHandler<ScaleChangeNativeEvent>;
   onYAxisScaleChange?: CodegenTypes.DirectEventHandler<ScaleChangeNativeEvent>;

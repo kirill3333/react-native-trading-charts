@@ -1,4 +1,11 @@
+import {
+  defaultActivity,
+  maxEventsPerCandle,
+  type SyntheticActivity,
+} from './activity';
+
 export type SyntheticSettings = {
+  activity: SyntheticActivity;
   candleCount: number;
   minPrice: number;
   maxPrice: number;
@@ -7,6 +14,7 @@ export type SyntheticSettings = {
 };
 
 export const DEFAULT_SYNTHETIC_SETTINGS: SyntheticSettings = {
+  activity: defaultActivity,
   candleCount: 1_000,
   minPrice: 90,
   maxPrice: 110,
@@ -14,8 +22,9 @@ export const DEFAULT_SYNTHETIC_SETTINGS: SyntheticSettings = {
   eventsPerSecond: 10,
 };
 
-export type SyntheticSettingKey = keyof SyntheticSettings;
+export type SyntheticSettingKey = Exclude<keyof SyntheticSettings, 'activity'>;
 export type SyntheticSettingsErrors = {
+  eventsPerCandle?: string;
   candleCount?: string;
   minPrice?: string;
   maxPrice?: string;
@@ -27,6 +36,15 @@ export function validateSyntheticSettings(
   settings: SyntheticSettings
 ): SyntheticSettingsErrors {
   const errors: SyntheticSettingsErrors = {};
+  const { eventsPerCandle } = settings.activity;
+  if (
+    !Number.isInteger(eventsPerCandle) ||
+    eventsPerCandle < 1 ||
+    eventsPerCandle > maxEventsPerCandle
+  ) {
+    errors.eventsPerCandle =
+      'Enter a whole number from 1 to ' + maxEventsPerCandle;
+  }
   if (
     !Number.isInteger(settings.candleCount) ||
     settings.candleCount < 1 ||

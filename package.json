@@ -43,6 +43,8 @@
     "typecheck": "tsc",
     "test": "jest",
     "test:cpp": "bash tools/cpp/test.sh",
+    "generate:metal": "python3 tools/metal/shaders.py",
+    "check:metal": "python3 tools/metal/shaders.py --check",
     "test:swift": "bash tools/swift/test.sh",
     "test:visual": "tsc -p tools/visual && node build/visual/runner/tools/visual/run.js",
     "benchmark:cpp": "bash tools/cpp/benchmark.sh",

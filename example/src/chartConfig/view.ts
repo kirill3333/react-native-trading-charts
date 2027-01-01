@@ -13,6 +13,7 @@ import {
 
 import {
   type ChartSettings,
+  type PriceMarkerSettings,
   type ScaleMarginPreset,
 } from '../stores/chartSettingsStore';
 import { APP_THEMES } from '../theme';
@@ -100,6 +101,67 @@ function buildMainSeriesOptions(settings: ChartSettings): ChartSeriesOptions {
   return { type: settings.seriesType };
 }
 
+function markerAppearance(marker: PriceMarkerSettings) {
+  return {
+    line: {
+      visible: marker.lineVisible,
+      style: marker.style,
+      width: marker.width,
+      opacity: marker.opacity,
+      color: marker.lineColor,
+    },
+    label: {
+      position: marker.position,
+      inset: marker.inset,
+      border: { radius: marker.radius },
+    },
+    title: {
+      visible: marker.showTitle,
+      align: marker.titleAlign,
+      color: marker.titleColor,
+    },
+  };
+}
+
+export function buildPriceMarkers(settings: ChartSettings) {
+  const base = APP_THEMES[settings.themeMode].chartAppearance.currentPrice;
+  const current = markerAppearance(settings.currentMarker);
+  const levels = markerAppearance(settings.levelMarker);
+  return {
+    currentPrice: {
+      line: { ...base?.line, ...current.line },
+      label: {
+        ...base?.label,
+        ...current.label,
+        border: { ...base?.label?.border, ...current.label.border },
+      },
+      title: { ...current.title, text: settings.currentPriceTitle },
+    },
+    priceLines: {
+      ...levels,
+      pinToEdge: settings.levelPinToEdge,
+      label: { ...levels.label, visible: settings.levelShowPrice },
+    },
+  } satisfies ChartAppearance;
+}
+
+export function buildCrosshair(settings: ChartSettings): CrosshairOptions {
+  return {
+    enabled: settings.crosshairEnabled,
+    showTooltip: settings.crosshairShowTooltip,
+    tooltipBackgroundOpacity: settings.crosshairTooltipOpacity,
+    lineStyle: settings.crosshairLineStyle,
+    activation: settings.crosshairActivation,
+    snap: settings.crosshairSnap,
+    offsetY: settings.crosshairOffset,
+    haptics: settings.crosshairHaptics,
+    showTooltipHeader: settings.compactTooltip ? false : undefined,
+    tooltipFields: settings.compactTooltip
+      ? ['close', 'changePercent', 'volume']
+      : undefined,
+  };
+}
+
 export function buildChartViewConfig(
   settings: ChartSettings,
   market: MarketChartFormat,
@@ -164,6 +226,7 @@ export function buildChartViewConfig(
     series: buildMainSeriesOptions(settings),
     appearance: {
       ...appearancePreset,
+      ...buildPriceMarkers(settings),
       candles: {
         ...appearancePreset.candles,
         upColor: mainColors.upColor,
@@ -180,12 +243,7 @@ export function buildChartViewConfig(
         backgroundOpacity: settings.crosshairTooltipOpacity,
       },
     },
-    crosshair: {
-      enabled: settings.crosshairEnabled,
-      showTooltip: settings.crosshairShowTooltip,
-      tooltipBackgroundOpacity: settings.crosshairTooltipOpacity,
-      lineStyle: settings.crosshairLineStyle,
-    },
+    crosshair: buildCrosshair(settings),
     currentPrice: {
       visible: settings.currentPriceVisible,
       showLabel: settings.currentPriceShowLabel,
@@ -194,6 +252,7 @@ export function buildChartViewConfig(
     priceExtremes: { visible: settings.priceExtremesVisible },
     gestures: {
       pan: settings.panEnabled,
+      panY: settings.panY,
       zoom: settings.zoomEnabled,
     },
     formatters: {
@@ -231,10 +290,18 @@ export function buildChartViewConfig(
       locale: settings.locale,
       showSeconds: settings.xAxisShowSeconds,
       spacing: settings.xAxisSpacing,
+      rightPadding: settings.rightPadding,
       timeZone,
     },
     yAxis: {
       visible: settings.yAxisVisible,
+      scaleMode:
+        settings.scaleMode === 'percentage' &&
+        !(market.referencePrice && market.referencePrice > 0)
+          ? 'linear'
+          : settings.scaleMode,
+      referencePrice:
+        settings.scaleMode === 'percentage' ? market.referencePrice : undefined,
       scaleMargins: SCALE_MARGIN_PRESETS[settings.yAxisScaleMargins],
       valueFormat: yAxisValueFormat,
     },

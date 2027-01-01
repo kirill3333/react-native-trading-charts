@@ -98,6 +98,9 @@ class RectWriter {
 
   size_t FirstFloat() const { return first_; }
 
+  // Resume after Finish() and an intervening non-rectangle draw.
+  void Restart() { first_ = data_.size(); }
+
   // For a stream without a fixed palette, select once per color run, not
   // once per dash. Flush in place so translucent levels keep their order.
   size_t SelectColor(Color color) {

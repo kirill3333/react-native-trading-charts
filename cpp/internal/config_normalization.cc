@@ -90,6 +90,13 @@ ChartConfig NormalizeChartConfig(ChartConfig config) {
       NormalizeTradingCalendar(std::move(config.trade_aggregation.calendar));
   config.initial_visible_count =
       std::max(config.initial_visible_count, kMinimumInitialVisibleCount);
+  if (!std::isfinite(config.right_padding) || config.right_padding < 0 ||
+      config.right_padding > 200) {
+    config.right_padding = defaults.right_padding;
+  }
+  if (!IsFinitePositive(config.reference_price)) {
+    config.reference_price = 0;
+  }
   if (!IsFinitePositive(config.default_scale)) {
     config.default_scale = defaults.default_scale;
   }
@@ -117,6 +124,15 @@ ChartConfig NormalizeChartConfig(ChartConfig config) {
   if (!std::isfinite(config.line_gap_threshold_ms) ||
       config.line_gap_threshold_ms < 0.0) {
     config.line_gap_threshold_ms = 0.0;
+  }
+  for (auto* stroke :
+       {&config.price_line_stroke, &config.current_price_stroke}) {
+    if (!IsFinitePositive(stroke->width)) {
+      stroke->width = 0.0f;
+    }
+    if (!(stroke->opacity >= 0 && stroke->opacity <= 1)) {
+      stroke->opacity = 1.0f;
+    }
   }
   NormalizeBaseline(config.baseline, config.display_scale);
   config.line_source = NormalizeLineSource(config.line_source);

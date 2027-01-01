@@ -257,6 +257,14 @@ void TestCalendarMonthBucketsAreNotThirtyDays() {
   ExpectNear(engine.CandleAt(0).timestamp, UtcMilliseconds(2024, 1, 1));
   ExpectNear(engine.CandleAt(1).timestamp, UtcMilliseconds(2024, 2, 1));
   ExpectNear(engine.CandleAt(2).timestamp, UtcMilliseconds(2024, 3, 1));
+  const auto leap_day = engine.Navigate("scrollToTime", february[0],
+                                        29 * 86400000.0, "previous", "end");
+  assert(leap_day.status == NavigationStatus::kApplied);
+  ExpectNear(leap_day.first, UtcMilliseconds(2024, 2, 1));
+  const auto nearest = engine.Navigate("scrollToTime", february[0], 86400000.0,
+                                       "nearest", "start");
+  assert(nearest.status == NavigationStatus::kApplied);
+  ExpectNear(nearest.first, UtcMilliseconds(2024, 3, 1));
 }
 
 void TestCalendarWeekRespectsConfiguredWeekStart() {

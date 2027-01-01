@@ -1,45 +1,39 @@
-import { useChartSettingsStore } from '../../../stores/chartSettingsStore';
-import { SettingSegments } from '../SettingSegments';
+import { useChartFields, toggle, segments } from '../SettingsFields';
 import { SettingsSection } from '../SettingsSection';
-import { SettingSwitch } from '../SettingSwitch';
 import { FORMAT_OPTIONS, MARGIN_OPTIONS } from './settingsOptions';
 
-export function YAxisSettingsSection() {
-  const settings = useChartSettingsStore((state) => state.settings);
-  const updateSettings = useChartSettingsStore((state) => state.updateSettings);
+const scales = [
+  { label: 'Linear', value: 'linear' },
+  { label: 'Log', value: 'log' },
+  { label: '%', value: 'percentage' },
+] as const;
 
+export function YAxisSettingsSection() {
+  const { settings, field } = useChartFields();
+  const hidden = !settings.yAxisVisible;
   return (
     <SettingsSection title="Y axis">
-      <SettingSwitch
-        label="Visible"
-        onValueChange={(yAxisVisible) => updateSettings({ yAxisVisible })}
-        value={settings.yAxisVisible}
-      />
-      <SettingSegments
-        description="Uses zero-count formatting for prices below 0.1"
-        disabled={!settings.yAxisVisible}
-        label="Value format"
-        onValueChange={(yAxisFormat) => updateSettings({ yAxisFormat })}
-        options={FORMAT_OPTIONS}
-        value={settings.yAxisFormat}
-      />
-      <SettingSwitch
-        disabled={!settings.yAxisVisible}
-        label="Digit grouping"
-        onValueChange={(yAxisUseGrouping) =>
-          updateSettings({ yAxisUseGrouping })
-        }
-        value={settings.yAxisUseGrouping}
-      />
-      <SettingSegments
-        disabled={!settings.yAxisVisible}
-        label="Scale margins"
-        onValueChange={(yAxisScaleMargins) =>
-          updateSettings({ yAxisScaleMargins })
-        }
-        options={MARGIN_OPTIONS}
-        value={settings.yAxisScaleMargins}
-      />
+      {toggle('Visible', field('yAxisVisible'))}
+      {segments(
+        'Scale',
+        field('scaleMode'),
+        scales,
+        settings.scaleMode === 'percentage'
+          ? 'From the starting price of each chart'
+          : undefined
+      )}
+      {segments(
+        'Value format',
+        field('yAxisFormat', hidden),
+        FORMAT_OPTIONS,
+        'Uses zero-count formatting for prices below 0.1'
+      )}
+      {toggle('Digit grouping', field('yAxisUseGrouping', hidden))}
+      {segments(
+        'Scale margins',
+        field('yAxisScaleMargins', hidden),
+        MARGIN_OPTIONS
+      )}
     </SettingsSection>
   );
 }

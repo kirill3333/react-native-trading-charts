@@ -1,20 +1,27 @@
 import { memo, useCallback, useMemo } from 'react';
 import { type NativeSyntheticEvent } from 'react-native';
 
+import { encodeDrawings } from './drawings';
+import { encodeMarkers } from './markers';
 import { resolveChartConfig } from './config';
 import {
   selectedCandleFromNativeEvent,
   selectedSeriesValuesFromNativeEvent,
 } from './events';
 import NativeTradingChartsView, {
-  type PaneResizeNativeEvent,
-  type PriceScaleChangeNativeEvent,
-  type ScaleChangeNativeEvent,
+  type MarkerPressNativeEvent,
+  type PlotPressNativeEvent,
   type SelectedCandleChangeNativeEvent,
-  type VisibleRangeChangeNativeEvent,
-  type YAxisPressNativeEvent,
 } from './TradingChartsViewNativeComponent';
 import { type TradingChartsViewProps } from './types';
+
+function useNativeEvent<T>(handler?: (payload: T) => void) {
+  const callback = useCallback(
+    (event: NativeSyntheticEvent<T>) => handler?.(event.nativeEvent),
+    [handler]
+  );
+  return handler ? callback : undefined;
+}
 
 export const TradingChartsView = memo(function TradingChartsView({
   chartId,
@@ -26,6 +33,7 @@ export const TradingChartsView = memo(function TradingChartsView({
   panes,
   additionalSeries,
   panesResizable,
+  allowMarkerOverlap,
   theme,
   appearance,
   formatters,
@@ -41,6 +49,16 @@ export const TradingChartsView = memo(function TradingChartsView({
   onPaneResize,
   onPriceScaleChange,
   onYAxisPress,
+  drawings,
+  selectedDrawingId,
+  onDrawingInteraction,
+  rangeStudies,
+  priceLineRules,
+  onPriceLineInteraction,
+  markers,
+  markerStackSize,
+  onMarkerPress,
+  onPlotPress,
   onSelectedCandleChange,
   ...viewProps
 }: TradingChartsViewProps) {
@@ -61,6 +79,7 @@ export const TradingChartsView = memo(function TradingChartsView({
           panes,
           additionalSeries,
           panesResizable,
+          allowMarkerOverlap,
           theme,
           appearance,
           formatters,
@@ -84,6 +103,7 @@ export const TradingChartsView = memo(function TradingChartsView({
       initialVisibleCount,
       panes,
       panesResizable,
+      allowMarkerOverlap,
       priceExtremes,
       resolution,
       series,
@@ -94,36 +114,6 @@ export const TradingChartsView = memo(function TradingChartsView({
     ]
   );
 
-  const handleVisibleRangeChange = useCallback(
-    (event: NativeSyntheticEvent<VisibleRangeChangeNativeEvent>) => {
-      onVisibleRangeChange?.(event.nativeEvent);
-    },
-    [onVisibleRangeChange]
-  );
-  const handleScaleChange = useCallback(
-    (event: NativeSyntheticEvent<ScaleChangeNativeEvent>) => {
-      onScaleChange?.(event.nativeEvent);
-    },
-    [onScaleChange]
-  );
-  const handleYAxisScaleChange = useCallback(
-    (event: NativeSyntheticEvent<ScaleChangeNativeEvent>) => {
-      onYAxisScaleChange?.(event.nativeEvent);
-    },
-    [onYAxisScaleChange]
-  );
-  const handlePaneResize = useCallback(
-    (event: NativeSyntheticEvent<PaneResizeNativeEvent>) => {
-      onPaneResize?.(event.nativeEvent);
-    },
-    [onPaneResize]
-  );
-  const handlePriceScaleChange = useCallback(
-    (event: NativeSyntheticEvent<PriceScaleChangeNativeEvent>) => {
-      onPriceScaleChange?.(event.nativeEvent);
-    },
-    [onPriceScaleChange]
-  );
   const handleSelectedCandleChange = useCallback(
     (event: NativeSyntheticEvent<SelectedCandleChangeNativeEvent>) => {
       onSelectedCandleChange?.(
@@ -133,11 +123,59 @@ export const TradingChartsView = memo(function TradingChartsView({
     },
     [onSelectedCandleChange]
   );
-  const handleYAxisPress = useCallback(
-    (event: NativeSyntheticEvent<YAxisPressNativeEvent>) => {
-      onYAxisPress?.(event.nativeEvent);
+  const interactive = onDrawingInteraction != null;
+  const drawingsJson = useMemo(
+    () =>
+      encodeDrawings(drawings, rangeStudies, interactive, selectedDrawingId),
+    [drawings, rangeStudies, interactive, selectedDrawingId]
+  );
+  const priceLineRulesJson = useMemo(() => {
+    if (!priceLineRules?.length) return '';
+    const seen = new Set<string>();
+    return JSON.stringify(
+      priceLineRules.map(({ id, draggable = false, tickSize = 0, style }) => {
+        if (!id.trim() || seen.has(id))
+          throw new TypeError('Duplicate or missing price line id');
+        seen.add(id);
+        if (
+          !Number.isFinite(tickSize) ||
+          tickSize < 0 ||
+          (draggable && !tickSize)
+        )
+          throw new TypeError('Dragging requires a positive tick size');
+        const stroke =
+          style === undefined
+            ? -1
+            : ['dashed', 'solid', 'dotted'].indexOf(style);
+        if (style != null && stroke < 0)
+          throw new TypeError('Invalid level style');
+        return { id, tick: draggable ? tickSize : 0, stroke };
+      })
+    );
+  }, [priceLineRules]);
+  const markersJson = useMemo(
+    () => encodeMarkers(markers, markerStackSize),
+    [markers, markerStackSize]
+  );
+  const handleMarkerPress = useCallback(
+    ({ nativeEvent }: NativeSyntheticEvent<MarkerPressNativeEvent>) => {
+      onMarkerPress?.({
+        timestamp: nativeEvent.timestamp,
+        ids: JSON.parse(nativeEvent.idsJson),
+      });
     },
-    [onYAxisPress]
+    [onMarkerPress]
+  );
+  const handlePlotPress = useCallback(
+    ({ nativeEvent }: NativeSyntheticEvent<PlotPressNativeEvent>) => {
+      const { timestamp, barTimestamp } = nativeEvent;
+      onPlotPress?.({
+        ...nativeEvent,
+        timestamp: timestamp < 0 ? null : timestamp,
+        barTimestamp: barTimestamp < 0 ? null : barTimestamp,
+      });
+    },
+    [onPlotPress]
   );
 
   return (
@@ -146,18 +184,25 @@ export const TradingChartsView = memo(function TradingChartsView({
       chartId={chartId}
       configJson={configJson}
       yAxisPressEnabled={onYAxisPress != null}
-      onVisibleRangeChange={
-        onVisibleRangeChange ? handleVisibleRangeChange : undefined
+      drawingsJson={drawingsJson}
+      onDrawingInteraction={useNativeEvent(onDrawingInteraction)}
+      priceLineRulesJson={priceLineRulesJson}
+      onPriceLineInteraction={useNativeEvent(onPriceLineInteraction)}
+      markersJson={markersJson}
+      markerPressEnabled={onMarkerPress != null}
+      suppressSelectionEvents={onSelectedCandleChange == null}
+      suppressPriceScaleEvents={
+        onYAxisScaleChange == null && onPriceScaleChange == null
       }
-      onScaleChange={onScaleChange ? handleScaleChange : undefined}
-      onYAxisScaleChange={
-        onYAxisScaleChange ? handleYAxisScaleChange : undefined
-      }
-      onPaneResize={onPaneResize ? handlePaneResize : undefined}
-      onPriceScaleChange={
-        onPriceScaleChange ? handlePriceScaleChange : undefined
-      }
-      onYAxisPress={onYAxisPress ? handleYAxisPress : undefined}
+      onMarkerPress={onMarkerPress ? handleMarkerPress : undefined}
+      plotPressEnabled={onPlotPress != null}
+      onPlotPress={onPlotPress ? handlePlotPress : undefined}
+      onVisibleRangeChange={useNativeEvent(onVisibleRangeChange)}
+      onScaleChange={useNativeEvent(onScaleChange)}
+      onYAxisScaleChange={useNativeEvent(onYAxisScaleChange)}
+      onPaneResize={useNativeEvent(onPaneResize)}
+      onPriceScaleChange={useNativeEvent(onPriceScaleChange)}
+      onYAxisPress={useNativeEvent(onYAxisPress)}
       onSelectedCandleChange={
         onSelectedCandleChange ? handleSelectedCandleChange : undefined
       }

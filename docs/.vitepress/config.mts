@@ -4,6 +4,8 @@ export default withMermaid({
   base: process.env.DOCS_BASE || '/',
   mermaid: {
     htmlLabels: false,
+    flowchart: { rankSpacing: 38, padding: 10 },
+    themeCSS: '.edgeLabel .label rect { opacity: 1; fill: var(--vp-c-bg); }',
   },
   vite: {
     optimizeDeps: {
@@ -36,10 +38,8 @@ export default withMermaid({
           text: 'Getting started',
           collapsed: false,
           items: [
-            {
-              text: 'Introduction',
-              link: '/docs/introduction',
-            },
+            { text: 'Overview', link: '/docs/introduction' },
+            { text: 'Platform requirements', link: '/docs/platforms' },
             {
               text: 'Installation & first chart',
               link: '/docs/getting-started',
@@ -47,25 +47,10 @@ export default withMermaid({
           ],
         },
         {
-          text: 'Working with charts',
+          text: 'Market data',
           collapsed: false,
           items: [
-            {
-              text: 'Data & streaming',
-              link: '/docs/data',
-            },
-            {
-              text: 'Series types',
-              link: '/docs/series-types',
-            },
-            {
-              text: 'Additional series',
-              link: '/docs/additional-series',
-            },
-            {
-              text: 'Panes',
-              link: '/docs/panes',
-            },
+            { text: 'History & streaming', link: '/docs/data' },
             {
               text: 'Time & trade aggregation',
               link: '/docs/time-aggregation',
@@ -73,105 +58,77 @@ export default withMermaid({
           ],
         },
         {
-          text: 'Features',
+          text: 'Chart layout',
           collapsed: false,
           items: [
-            {
-              text: 'Custom price markers',
-              link: '/docs/price-markers',
-            },
-            {
-              text: 'Volume & histograms',
-              link: '/docs/volume',
-            },
-            {
-              text: 'SMA & EMA',
-              link: '/docs/moving-averages',
-            },
-            {
-              text: 'RSI',
-              link: '/docs/rsi',
-            },
-            {
-              text: 'Bollinger Bands',
-              link: '/docs/bollinger-bands',
-            },
-            {
-              text: 'Parabolic SAR',
-              link: '/docs/parabolic-sar',
-            },
-            { text: 'Williams %R', link: '/docs/williams-r' },
-            { text: 'KDJ', link: '/docs/kdj' },
-            {
-              text: 'MACD',
-              link: '/docs/macd',
-            },
-            {
-              text: 'Crosshair & tooltips',
-              link: '/docs/crosshair',
-            },
-            {
-              text: 'Current price & extremes',
-              link: '/docs/price-overlays',
-            },
+            { text: 'Series types', link: '/docs/series-types' },
+            { text: 'Additional series', link: '/docs/additional-series' },
+            { text: 'Panes', link: '/docs/panes' },
+            { text: 'Axes & formatting', link: '/docs/axes' },
+            { text: 'Themes & appearance', link: '/docs/styling' },
           ],
         },
         {
-          text: 'Customization',
+          text: 'Indicators',
           collapsed: false,
           items: [
-            {
-              text: 'Themes & appearance',
-              link: '/docs/styling',
-            },
-            {
-              text: 'Axes & formatting',
-              link: '/docs/axes',
-            },
-            {
-              text: 'Gestures & viewport',
-              link: '/docs/gestures',
-            },
+            { text: 'Volume & histograms', link: '/docs/volume' },
+            { text: 'SMA & EMA', link: '/docs/moving-averages' },
+            { text: 'Bollinger Bands', link: '/docs/bollinger-bands' },
+            { text: 'Parabolic SAR', link: '/docs/parabolic-sar' },
+            { text: 'RSI', link: '/docs/rsi' },
+            { text: 'MACD', link: '/docs/macd' },
+            { text: 'Williams %R', link: '/docs/williams-r' },
+            { text: 'KDJ', link: '/docs/kdj' },
+            { text: 'Anchored VWAP', link: '/docs/anchored-vwap' },
+            { text: 'Volume Profile', link: '/docs/volume-profile' },
+          ],
+        },
+        {
+          text: 'Annotations',
+          collapsed: false,
+          items: [
+            { text: 'Candle markers', link: '/docs/candle-markers' },
+            { text: 'Custom price lines', link: '/docs/price-markers' },
+            { text: 'Current price & extremes', link: '/docs/price-overlays' },
+            { text: 'Drawing tools', link: '/docs/drawing-tools' },
+            { text: 'Measuring & Risk/Reward', link: '/docs/measuring' },
+          ],
+        },
+        {
+          text: 'Interaction',
+          collapsed: false,
+          items: [
+            { text: 'Gestures & time navigation', link: '/docs/gestures' },
+            { text: 'Crosshair & tooltips', link: '/docs/crosshair' },
           ],
         },
         {
           text: 'API reference',
           collapsed: false,
           items: [
-            {
-              text: 'TradingChartsView',
-              link: '/docs/api/view',
-            },
-            {
-              text: 'TradingCharts',
-              link: '/docs/api/commands',
-            },
-            {
-              text: 'Trade batcher',
-              link: '/docs/api/trade-batcher',
-            },
-            {
-              text: 'Events',
-              link: '/docs/api/events',
-            },
-            {
-              text: 'Types',
-              link: '/docs/api/types',
-            },
+            { text: 'TradingChartsView', link: '/docs/api/view' },
+            { text: 'TradingCharts', link: '/docs/api/commands' },
+            { text: 'useDrawingEditor', link: '/docs/api/use-drawing-editor' },
+            { text: 'Trade batcher', link: '/docs/api/trade-batcher' },
+            { text: 'Events', link: '/docs/api/events' },
+            { text: 'TypeScript types', link: '/docs/api/types' },
           ],
         },
         {
-          text: 'Fundamentals',
+          text: 'Examples',
           collapsed: false,
           items: [
-            {
-              text: 'Architecture & performance',
-              link: '/docs/architecture',
-            },
-            {
-              text: 'Platform support & limitations',
-              link: '/docs/platforms',
-            },
+            { text: 'Paper trading', link: '/docs/paper-trading' },
+            { text: 'Linked charts & replay', link: '/docs/linked-replay' },
+          ],
+        },
+        {
+          text: 'Internals',
+          collapsed: false,
+          items: [
+            { text: 'Architecture & performance', link: '/docs/architecture' },
+            { text: 'Engine protocol', link: '/docs/engine-protocol' },
           ],
         },
       ],

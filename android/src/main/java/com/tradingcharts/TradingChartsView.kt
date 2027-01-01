@@ -34,14 +34,34 @@ internal fun isPointInPanePlots(panes: List<PaneSnapshot>, x: Float, y: Float): 
           y <= pane.plotBottom
     }
 
+// A marker's minimum touch radius can extend into the axis. Match iOS order
+// and stop before plot selection when either handler consumes the tap.
+internal inline fun dispatchChartTap(
+    tryAxis: () -> Boolean,
+    tryMarker: () -> Boolean,
+    onRemainingTap: () -> Unit,
+) {
+  if (tryAxis() || tryMarker()) return
+  onRemainingTap()
+}
+
 @Suppress("LargeClass", "TooManyFunctions")
 class TradingChartsView(context: Context) : FrameLayout(context) {
   private val engineHandle = ChartEngineNative.nativeCreate()
   private val contentBuffers = ContentVertexBufferPool()
   private var canvasFallback = false
+  private var markerFallback = false
   private val renderer =
       ChartRenderer(
           resources,
+          {
+            post {
+              if (!disposed) {
+                markerFallback = true
+                markers?.useCanvas(true)
+              }
+            }
+          },
           {
             post {
               if (!disposed) {
@@ -86,6 +106,29 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
       }
   private val pulseDot = ChartPulseDot(context)
   private val overlay = ChartOverlayView(context)
+  private val drawings =
+      ChartDrawingInteraction(
+          engineHandle,
+          4f * resources.displayMetrics.density,
+          ::scheduleFrame,
+      ) { drawingId, edit ->
+        val reactContext = context as? ReactContext
+        if (reactContext != null && id != NO_ID)
+            eventDispatcher(reactContext)
+                ?.dispatchEvent(
+                    DrawingEvent(UIManagerHelper.getSurfaceId(this), id, drawingId, edit)
+                )
+      }
+  private val levels =
+      ChartLevelInteraction(engineHandle, overlay, ::scheduleFrame) { line, proposed ->
+        val reactContext = context as? ReactContext
+        if (reactContext != null && id != NO_ID)
+            eventDispatcher(reactContext)
+                ?.dispatchEvent(LevelEvent(UIManagerHelper.getSurfaceId(this), id, line, proposed))
+      }
+
+  fun setPriceLineRulesJson(value: String?) = levels.configure(value)
+
   private val snapshotWorker =
       ChartSnapshotWorker(
           prepare = { ChartEngineNative.nativePrepareSnapshot(engineHandle) },
@@ -100,6 +143,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
   private var pendingChartId: String? = null
   private var diagnosticsResumed = true
   private var disposed = false
+  private var lastAxisTap = 0L
   private var crosshairPinned = false
   private var crosshairGestureActive = false
   private var suppressFlingForTouch = false
@@ -118,6 +162,21 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
   private var pendingPaneResizeFinished = false
   private var lastSnapshot: ChartSnapshot? = null
   private var lastAppliedRevision = -1L
+  internal var suppressSelectionEvents = false
+    set(value) {
+      field = value
+      if (value) {
+        lastSelectedCandle = null
+        lastSelectedContentRevision = -1L
+        lastSelectedSeriesValuesJson = "[]"
+      }
+    }
+
+  internal var suppressPriceScaleEvents = false
+  private var lastFeedbackTime = Double.NaN
+  internal var markerPressEnabled = false
+  private var markers: ChartMarkerOverlay? = null
+  internal var plotPressEnabled = false
   private var yAxisPressEnabled = false
 
   private val frameCallback = Runnable {
@@ -141,7 +200,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
       return@Runnable
     }
     val frame =
-        ChartEngineNative.snapshot(engineHandle, config, lastSnapshot, contentBuffers)
+        ChartEngineNative.snapshot(engineHandle, config, lastSnapshot, contentBuffers, markers)
             ?: run {
               // All bounded direct-buffer slots are temporarily owned by the
               // GL thread. Retry on the next vsync without blocking the UI or
@@ -152,6 +211,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
     val snapshot = frame.snapshot
     lastSnapshot = snapshot
     lastAppliedRevision = snapshot.revision
+    markers?.useCanvas(markerFallback || snapshot.needsCanvasLabels())
     renderer.submit(frame)
     pulseDot.apply(snapshot)
     overlay.submit(if (canvasFallback || snapshot.needsCanvasLabels()) snapshot else null)
@@ -264,8 +324,13 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
                             )
                         priceScaleChanges.record(scaleYResult.priceScaleChange())
                       }
-                    } else if (config.allowPan) {
-                      shouldScheduleFrame = ChartEngineNative.nativePan(engineHandle, -distanceX)
+                    } else {
+                      val vertical =
+                          config.panY &&
+                              ChartEngineNative.nativePanY(engineHandle, -distanceY, false)
+                      shouldScheduleFrame =
+                          (config.allowPan &&
+                              ChartEngineNative.nativePan(engineHandle, -distanceX)) || vertical
                     }
                   }
                   if (shouldScheduleFrame) scheduleFrame()
@@ -273,10 +338,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
                 }
 
                 override fun onLongPress(event: MotionEvent) {
-                  if (
-                      !config.crosshairEnabled ||
-                          (!crosshairPinned && !isPointInPlot(event.x, event.y))
-                  )
+                  if (!config.holdEnabled || (!crosshairPinned && !isPointInPlot(event.x, event.y)))
                       return
                   suppressFlingForTouch = true
                   stopFling()
@@ -288,20 +350,32 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
 
                 override fun onSingleTapUp(event: MotionEvent): Boolean {
                   performClick()
-                  if (tryEmitYAxisPress(event)) {
-                    // Axis presses never alter crosshair state.
-                  } else if (crosshairPinned) {
+                  if (levels.tap(lastSnapshot, event) || resetAxis(event)) return true
+                  if (drawings.tap(event)) {
                     crosshairPinned = false
-                    crosshairGestureActive = false
                     ChartEngineNative.nativeSetCrosshair(engineHandle, false, event.x, event.y)
                     scheduleFrame()
-                  } else if (config.crosshairEnabled && isPointInPlot(event.x, event.y)) {
-                    suppressFlingForTouch = true
-                    stopFling()
-                    crosshairPinned = true
-                    crosshairGestureActive = false
-                    ChartEngineNative.nativeSetCrosshair(engineHandle, true, event.x, event.y)
-                    scheduleFrame()
+                    return true
+                  }
+                  dispatchChartTap(
+                      tryAxis = { tryEmitYAxisPress(event) },
+                      tryMarker = { markerPressEnabled && emitMarkerPress(event) },
+                  ) {
+                    val inPlot = isPointInPlot(event.x, event.y)
+                    if (plotPressEnabled && inPlot) emitPlotPress(event)
+                    if (crosshairPinned) {
+                      crosshairPinned = false
+                      crosshairGestureActive = false
+                      ChartEngineNative.nativeSetCrosshair(engineHandle, false, event.x, event.y)
+                      scheduleFrame()
+                    } else if (config.tapEnabled && inPlot) {
+                      suppressFlingForTouch = true
+                      stopFling()
+                      crosshairPinned = true
+                      crosshairGestureActive = false
+                      ChartEngineNative.nativeSetCrosshair(engineHandle, true, event.x, event.y)
+                      scheduleFrame()
+                    }
                   }
                   return true
                 }
@@ -530,6 +604,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
             parseChartColor(color),
         )
     ) {
+      levels.refresh(id)
       scheduleFrame()
     }
   }
@@ -574,6 +649,26 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
     ChartEngineNative.nativeSetCrosshair(engineHandle, false, 0f, 0f)
     realTimeScroll.start()
     scheduleFrame()
+  }
+
+  internal fun navigate(
+      action: String,
+      first: Double,
+      second: Double,
+      snap: String,
+      align: String,
+  ): DoubleArray {
+    val revision = ChartEngineNative.nativeEngineRevision(engineHandle)
+    val result = ChartEngineNative.nativeNavigate(engineHandle, action, first, second, snap, align)
+    if (action != "getVisibleTimeRange" && result.firstOrNull() == 0.0) {
+      realTimeScroll.stop()
+      stopFling()
+      crosshairPinned = action == "setCrosshair"
+      crosshairGestureActive = false
+      pendingScaleChange = false
+      if (ChartEngineNative.nativeEngineRevision(engineHandle) != revision) scheduleFrame()
+    }
+    return result
   }
 
   fun fitContent() {
@@ -630,6 +725,75 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
   private fun eventDispatcher(reactContext: ReactContext) =
       UIManagerHelper.getEventDispatcherForReactTag(reactContext, id)
 
+  private fun emitMarkerPress(event: MotionEvent): Boolean {
+    val hit = markers?.hit(event.x, event.y) ?: return false
+    val reactContext = context
+    if (id == NO_ID || reactContext !is ReactContext) return false
+    eventDispatcher(reactContext)
+        ?.dispatchEvent(MarkerPressEvent(UIManagerHelper.getSurfaceId(this), id, hit))
+    return true
+  }
+
+  fun setDrawingsJson(value: String?) {
+    val data = JSONArray(value?.ifBlank { null } ?: "[]")
+    if (
+        ChartEngineNative.nativeSetDrawings(
+            engineHandle,
+            DoubleArray(data.length()) { data.getDouble(it) },
+        )
+    )
+        scheduleFrame()
+  }
+
+  fun setMarkersJson(value: String?) {
+    if (disposed || (value.isNullOrEmpty() && markers == null)) return
+    try {
+      val next = if (value.isNullOrEmpty()) null else ChartMarkerOverlay(context, JSONArray(value))
+      if (!ChartEngineNative.nativeSetMarkerAnchors(engineHandle, next?.anchors ?: DoubleArray(0)))
+          return
+      markers?.let { removeView(it) }
+      markers = next
+      if (next != null) {
+        next.useCanvas(markerFallback)
+        addView(next, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        next.layout(0, 0, width, height)
+      }
+      scheduleFrame()
+    } catch (error: JSONException) {
+      logInvalidConfig(error)
+    }
+  }
+
+  private fun emitPlotPress(event: MotionEvent) {
+    val reactContext = context as? ReactContext ?: return
+    val hit = ChartEngineNative.nativePlotValueAt(engineHandle, event.x, event.y)
+    if (hit.isEmpty() || id == NO_ID) return
+    val pane = config.panes.getOrNull(hit[0].toInt()) ?: return
+    val density = resources.displayMetrics.density.toDouble()
+    eventDispatcher(reactContext)
+        ?.dispatchEvent(
+            PlotPressEvent(
+                UIManagerHelper.getSurfaceId(this),
+                id,
+                event.x / density,
+                event.y / density,
+                pane,
+                hit,
+            )
+        )
+  }
+
+  private fun resetAxis(event: MotionEvent): Boolean {
+    if (!config.panY || !isPointInYAxis(event)) return false
+    val reset = event.eventTime - lastAxisTap < 350
+    lastAxisTap = if (reset) 0L else event.eventTime
+    if (reset) {
+      crosshairPinned = false
+      if (ChartEngineNative.nativePanY(engineHandle, 0f, true)) scheduleFrame()
+    }
+    return reset
+  }
+
   private fun tryEmitYAxisPress(event: MotionEvent): Boolean {
     if (!yAxisPressEnabled || !isPointInYAxis(event)) return false
     val value = ChartEngineNative.yAxisValueAt(engineHandle, event.y)
@@ -672,9 +836,20 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
         ?.dispatchEvent(VisibleRangeChangeEvent(UIManagerHelper.getSurfaceId(this), id, snapshot))
   }
 
+  private fun updateSelectionFeedback(selected: DoubleArray?) {
+    val time = selected?.get(0)
+    val feedback = config.crosshairHaptics && crosshairPinned
+    if (feedback && time != null && lastFeedbackTime != time) {
+      performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+    }
+    lastFeedbackTime = time ?: Double.NaN
+  }
+
   private fun emitSelectedCandleChange(snapshot: ChartSnapshot) {
     if (id == NO_ID) return
     val selected = snapshot.selectedCandle.takeIf { snapshot.crosshairVisible }
+    updateSelectionFeedback(selected)
+    if (suppressSelectionEvents) return
     val candleChanged = !lastSelectedCandle.hasSameContentAs(selected)
     if (!candleChanged && lastSelectedContentRevision == snapshot.contentRevision) return
     val seriesValuesJson =
@@ -705,6 +880,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
 
   private fun emitScaleChanges(snapshot: ChartSnapshot) {
     val emitHorizontal = pendingScaleChange
+    if (suppressPriceScaleEvents) priceScaleChanges.clear()
     val emitYAxis = priceScaleChanges.isPending
     pendingScaleChange = false
     if (!emitHorizontal && !emitYAxis) return
@@ -781,30 +957,39 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
   }
 
   // The gesture detector calls performClick in onSingleTapUp after ruling out drags.
+  private fun beginTouch(event: MotionEvent) {
+    realTimeScroll.stop()
+    suppressFlingForTouch = false
+    crosshairGestureActive = false
+    stopFling()
+    if (config.panesResizable) {
+      activeSeparatorIndex =
+          ChartEngineNative.nativeSeparatorAt(
+              engineHandle,
+              event.y,
+              12f * resources.displayMetrics.density,
+          )
+      if (activeSeparatorIndex >= 0) {
+        suppressFlingForTouch = true
+        separatorLastY = event.y
+      }
+    }
+  }
+
+  private fun interceptOverlay(event: MotionEvent): Boolean =
+      activeSeparatorIndex < 0 &&
+          (levels.intercept(lastSnapshot, event) || (!crosshairPinned && drawings.intercept(event)))
+
   @android.annotation.SuppressLint("ClickableViewAccessibility")
   override fun onTouchEvent(event: MotionEvent): Boolean {
     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-      realTimeScroll.stop()
-      suppressFlingForTouch = false
-      crosshairGestureActive = false
-      stopFling()
-      if (config.panesResizable) {
-        activeSeparatorIndex =
-            ChartEngineNative.nativeSeparatorAt(
-                engineHandle,
-                event.y,
-                12f * resources.displayMetrics.density,
-            )
-        if (activeSeparatorIndex >= 0) {
-          suppressFlingForTouch = true
-          separatorLastY = event.y
-        }
-      }
+      beginTouch(event)
     }
     parent?.requestDisallowInterceptTouchEvent(
         event.actionMasked != MotionEvent.ACTION_UP &&
             event.actionMasked != MotionEvent.ACTION_CANCEL
     )
+    if (interceptOverlay(event)) return true
     if (activeSeparatorIndex >= 0) {
       when (event.actionMasked) {
         MotionEvent.ACTION_MOVE -> {
@@ -877,6 +1062,8 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
   }
 
   override fun onDetachedFromWindow() {
+    if (!disposed) drawings.cancel()
+    levels.cancel()
     renderer.diagnostics?.let { ChartRenderingDiagnostics.bind(it, null, false) }
     priceScaleChanges.clear()
     realTimeScroll.stop()
@@ -895,6 +1082,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
     realTimeScroll.stop()
     stopFling()
     priceScaleChanges.clear()
+    drawings.cancel()
     disposed = true
     pulseDot.setHostActive(false)
     renderer.diagnostics?.let(ChartRenderingDiagnostics::dispose)
@@ -926,6 +1114,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
         }
 
         override fun onHostPause() {
+          if (!disposed) drawings.cancel()
           pulseDot.setHostActive(false)
           diagnosticsResumed = false
           updateDiagnostics()

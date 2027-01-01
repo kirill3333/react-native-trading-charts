@@ -207,7 +207,11 @@ export function buildAdditionalSeries(
       type: 'line',
       paneId: 'rsi',
       priceScaleId: 'rsi',
-      source: { type: 'ohlcvRsi', seriesId: 'main', period: 14 },
+      source: {
+        type: 'ohlcvRsi',
+        seriesId: 'main',
+        period: settings.rsiPeriod,
+      },
       levels: { oversold: 30, overbought: 70 },
       appearance: buildRsiAppearance(settings),
     });

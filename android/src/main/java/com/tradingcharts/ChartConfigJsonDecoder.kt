@@ -34,8 +34,8 @@ internal class ChartConfigJsonDecoder(
   private val currentAppearance = appearance.getJSONObject("currentPrice")
   private val currentLineAppearance = currentAppearance.getJSONObject("line")
   private val currentLabelAppearance = currentAppearance.getJSONObject("label")
-  private val priceLineLabelAppearance =
-      appearance.getJSONObject("priceLines").getJSONObject("label")
+  private val priceLineAppearance = appearance.getJSONObject("priceLines")
+  private val priceLineLabelAppearance = priceLineAppearance.getJSONObject("label")
   private val crosshairAppearance = appearance.getJSONObject("crosshair")
   private val crosshairLineAppearance = crosshairAppearance.getJSONObject("line")
   private val crosshairPriceAppearance = crosshairAppearance.getJSONObject("priceLabel")
@@ -221,8 +221,37 @@ internal class ChartConfigJsonDecoder(
           extremaBackgroundColor = chartColor(extremaAppearance.getString("backgroundColor")),
       )
 
+  private fun marker(input: JSONObject): PriceMarkerConfig {
+    val line = input.optJSONObject("line")
+    val label = input.optJSONObject("label")
+    val title = input.optJSONObject("title")
+    return PriceMarkerConfig(
+        lineVisible = line?.optBoolean("visible", true) ?: true,
+        lineStyle =
+            when (line?.optString("style")) {
+              "solid" -> 1
+              "dotted" -> 2
+              else -> 0
+            },
+        widthPx =
+            line?.optDouble("width")?.takeIf { it.isFinite() }?.toFloat()?.times(density) ?: 1f,
+        opacity = line?.optDouble("opacity", 1.0)?.toFloat() ?: 1f,
+        lineColor = line?.optString("color")?.takeIf { it.isNotEmpty() }?.let(::chartColor),
+        showPrice = label?.optBoolean("visible", true) ?: true,
+        position = label?.optString("position", "axis") ?: "axis",
+        insetPx = (label?.optDouble("inset", 8.0)?.toFloat() ?: 8f) * density,
+        showTitle = title?.optBoolean("visible", true) ?: true,
+        title = title?.optString("text").orEmpty(),
+        align = title?.optString("align", "right") ?: "right",
+        titleColor = title?.optString("color")?.takeIf { it.isNotEmpty() }?.let(::chartColor),
+    )
+  }
+
   private fun decodeCurrentPriceAppearance(config: ChartConfig) =
       config.copy(
+          currentMarker = marker(currentAppearance),
+          levelMarker = marker(priceLineAppearance),
+          pinPriceLinesToEdge = priceLineAppearance.optBoolean("pinToEdge", false),
           currentPriceTextStyle =
               textStyle(
                   currentLabelAppearance.getJSONObject("text"),
@@ -334,6 +363,11 @@ internal class ChartConfigJsonDecoder(
   private fun decodeInteractions(config: ChartConfig) =
       config.copy(
           allowPan = gestures.getBoolean("pan"),
+          panY = gestures.optBoolean("panY"),
+          allowMarkerOverlap = root.optBoolean("allowMarkerOverlap"),
+          logarithmic = yAxis.optString("scaleMode") == "log",
+          referencePrice = yAxis.optDouble("referencePrice", 0.0),
+          rightPadding = xAxis.optDouble("rightPadding", 2.5),
           allowZoom = gestures.getBoolean("zoom"),
           allowYAxisScale =
               gestures.optBoolean(
@@ -345,6 +379,11 @@ internal class ChartConfigJsonDecoder(
           pinCurrentPriceToEdge = current.optBoolean("pinToEdge", true),
           showPriceExtremes = priceExtremes?.optBoolean("visible", true) ?: true,
           crosshairEnabled = crosshair.getBoolean("enabled"),
+          crosshairActivation = crosshair.optString("activation", "both"),
+          crosshairHaptics = crosshair.optBoolean("haptics"),
+          crosshairSnap =
+              listOf("bar", "close", "ohlc", "free").indexOf(crosshair.optString("snap", "bar")),
+          crosshairOffset = crosshair.optDouble("offsetY", 0.0).toFloat() * density,
           showTooltip = crosshair.getBoolean("showTooltip"),
           showTooltipHeader = crosshair.optBoolean("showTooltipHeader", true),
           crosshairDashed = crosshair.optString("lineStyle", "solid") == "dashed",

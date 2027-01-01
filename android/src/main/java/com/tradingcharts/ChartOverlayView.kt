@@ -44,6 +44,9 @@ internal class ChartOverlayView(context: Context) : View(context), ChartLabelSin
   private var target: Canvas? = null
   private var snapshot: ChartSnapshot? = null
 
+  fun levelAt(frame: ChartSnapshot, x: Float, y: Float, ids: Set<String>) =
+      layout.levelAt(this, frame, x, y, ids)
+
   fun submit(frame: ChartSnapshot?) {
     val previous = snapshot
     snapshot = frame

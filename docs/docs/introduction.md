@@ -1,33 +1,41 @@
 ---
-description: 'Build native price charts for iOS and Android with historical candles and live trades.'
+description: 'Choose the chart API for market data, indicators, annotations and interaction.'
 ---
 
-# Introduction
+# Overview
 
-<figure>
-  <img src="/assets/candles.webp" alt="A candlestick chart with time and price axes." width="240">
-</figure>
+`react-native-trading-charts` draws OHLC charts on iOS and Android. [Install the library and render a first chart](/docs/getting-started) with local data, then connect your feed.
 
-`react-native-trading-charts` draws historical and live market data in React Native apps on iOS and Android. Use it for a price screen where users need to inspect candles, follow incoming trades or compare price with volume and indicators.
+## How the API fits together
 
-Your app supplies the data and React configuration. The native chart stores the candles, handles gestures and draws the result. It uses a shared C++ engine with Metal on iOS and OpenGL ES 3 on Android. The package adds no runtime dependencies beyond its React and React Native peers; it does not embed a browser or a general-purpose graphics framework.
+1. Mount [TradingChartsView](/docs/api/view) with a stable `chartId`. Props configure the layout, series, gestures and annotations.
+2. Call [TradingCharts](/docs/api/commands) with the same ID to load history, stream updates or move the viewport.
+3. Subscribe to [events](/docs/api/events) for selection, taps, pagination and layout changes.
 
-## Build a chart around your data
+Your app owns networking and subscriptions. The [native engine](/docs/architecture) stores candles, aggregates trades and calculates indicators. Metal on iOS and OpenGL ES 3 on Android render the chart.
 
-Start with a main price series. Candlesticks and OHLC bars show prices within each interval; line and area series give a simpler view of one price field. You can change the main display type without replacing its history.
+## Choose a guide
 
-Add a comparison series when you have another set of OHLC data. For volume, SMA, EMA, RSI, MACD, Williams %R or KDJ, the native engine can calculate values from an existing series. Separate panes give indicators their own vertical scales while keeping timestamps aligned. You can also supply your own histogram values.
+| Task | Guide |
+| --- | --- |
+| Load candles, batch trades or fetch older pages | [History and streaming](/docs/data) |
+| Align trades with exchange sessions | [Time and trade aggregation](/docs/time-aggregation) |
+| Switch between candles, bars, line, area and baseline | [Series types](/docs/series-types) |
+| Compare instruments or derive indicators | [Additional series](/docs/additional-series) and [panes](/docs/panes) |
+| Compare average price with volume by price | [Anchored VWAP](/docs/anchored-vwap) and [Volume Profile](/docs/volume-profile) |
+| Draw a line and edit its anchors | [Drawing tools](/docs/drawing-tools) and [useDrawingEditor](/docs/api/use-drawing-editor) |
+| Measure between two candles or group zones | [Measuring & Risk/Reward](/docs/measuring) |
+| Pan vertically or switch to log or percentage scales | [Scale modes](/docs/axes#scale-modes-and-right-padding) |
+| Show a fill or avatar at a candle | [Candle markers](/docs/candle-markers) |
+| Draw an entry price or drag a target | [Custom price lines](/docs/price-markers) |
+| Label the latest price or visible high and low | [Price overlays](/docs/price-overlays) |
+| Jump to a time, restore a range or select a candle | [Time navigation](/docs/gestures) and [crosshair](/docs/crosshair) |
+| Change colors, text, precision or time zones | [Appearance](/docs/styling) and [axes](/docs/axes) |
 
-Use theme colors for the overall appearance, then style individual axes, badges and tooltips where needed. Native date and number formatting controls the labels. Users can pan, pinch, resize panes, adjust vertical scales and select candles with a crosshair. The chart also displays the latest price and visible high and low values.
+## Example app
 
-## Connect the view to a feed
+The [example app](https://github.com/kirill3333/react-native-trading-charts/tree/main/example) uses Binance data for Spot and Hyperliquid data for Perps. Trades and positions are local simulations. The app maps fills to candle timestamps and draws entry prices as horizontal lines.
 
-`TradingChartsView` places the chart in your screen and configures it. `TradingCharts` sends history, updates and commands to that view using its unique, stable `chartId`. Send complete candles if your feed already groups trades, or send raw trades for native aggregation. The trade batcher groups frequent messages into fewer native calls.
+Open **Lab** for the local feed. Use **Chart settings** to preview styles in **General**, configure studies in **Indicators**, customize **Drawings** or simulate activity in **Data**. Tap **Apply** to keep changes.
 
-The app owns network requests, authentication, subscriptions and reconnection. The library starts with the data you send it. The [installation guide](/docs/getting-started) includes sample data so you can render a first chart before connecting a feed.
-
-## What runs natively
-
-The shared engine handles candle storage, aggregation, visible ranges, automatic scaling, ticks, selection and geometry on both platforms. Each platform draws with its native GPU API and text system.
-
-Rendering happens when state changes. The engine reuses unchanged snapshots, and moving only the crosshair can reuse the chart's existing geometry. The library requires React Native New Architecture and supports native iOS and Android charts; see [platform requirements](/docs/platforms) before integrating it.
+Try [paper trading](/docs/paper-trading) to confirm a dragged price level or [linked replay](/docs/linked-replay) to step through history. The example app owns playback, positions and confirmation dialogs.

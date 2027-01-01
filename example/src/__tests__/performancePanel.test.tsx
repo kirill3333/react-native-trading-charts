@@ -90,7 +90,7 @@ describe('performance readout', () => {
     }
   }
 
-  it('shows GPU percentiles and uses the actual window for the write rate', () => {
+  it('keeps Metal diagnostics collapsed until requested', () => {
     const metal = {
       commands: 10,
       timedCommands: 9,
@@ -119,11 +119,29 @@ describe('performance readout', () => {
     const text = renderer!.root
       .findAllByType(Text)
       .map((node) => node.props.children);
-    expect(text.slice(-3)).toEqual([
-      'GPU ms   p50 0.123   p95 0.456   p99 0.789',
-      'Writes 2.0 KiB/s   Pool 1.00 MiB   Grows 0',
-      'Plot 0 B   Cross 1.0 KiB   Text 3.0 KiB   Atlas 0 B',
+    expect(text).toEqual([
+      'Main CPU',
+      '12.3%',
+      'JS CPU',
+      '5.7%',
+      'UI FPS',
+      '59.9',
+      'Metal FPS',
+      '—',
+      '＋',
     ]);
+    const toggle = renderer!.root.findByProps({
+      accessibilityLabel: 'Metal details',
+    });
+    // SAFETY: Metal details is a Pressable with a zero-argument callback.
+    const { onPress } = toggle.props as { onPress: () => void };
+    act(onPress);
+    expect(
+      renderer!.root
+        .findAllByType(Text)
+        .map((node) => node.props.children)
+        .join(' ')
+    ).toContain('GPU ms   p50 0.123');
     act(() => renderer!.unmount());
   });
 

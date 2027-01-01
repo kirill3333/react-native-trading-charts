@@ -21,6 +21,7 @@ export type ChartConnectionStatus =
   | 'historical'
   | 'connecting'
   | 'live'
+  | 'stale'
   | 'reconnecting'
   | 'error'
   | 'no-data'
@@ -34,6 +35,8 @@ export type ChartFeedSnapshot = {
   status: ChartConnectionStatus;
   error: string | null;
   lastPrice: number | null;
+  barTimes: readonly number[];
+  historyRevision: number;
   allTimeExtremes: AllTimeExtremes | null;
 };
 export type CandlePages = InfiniteData<OhlcCandle[], number | undefined>;
@@ -58,11 +61,24 @@ type FeedOptions<
 };
 
 export function initialChartFeedSnapshot(lastPrice: number): ChartFeedSnapshot {
-  return { status: 'loading', error: null, lastPrice, allTimeExtremes: null };
+  return {
+    status: 'loading',
+    error: null,
+    lastPrice,
+    barTimes: [],
+    historyRevision: 0,
+    allTimeExtremes: null,
+  };
 }
 function messageFromError(cause: unknown): string {
   return cause instanceof Error ? cause.message : 'Unknown network error';
 }
+function barSnapshot(bars: readonly OhlcCandle[]) {
+  return {
+    barTimes: bars.map((bar) => bar.timestamp),
+  };
+}
+
 function latestPrice(candles: ReadonlyArray<OhlcCandle>): number | null {
   return candles.at(-1)?.close ?? null;
 }
@@ -83,6 +99,20 @@ export class MarketChartFeedSession<
   private readonly liveCandles = new Map<number, OhlcCandle>();
   private hasBeenLive = false;
   private disposed = false;
+  private lastUpdate = 0;
+  private freshnessTimer?: ReturnType<typeof setTimeout>;
+  private readonly checkFreshness = () => {
+    this.freshnessTimer = undefined;
+    if (this.disposed || this.snapshot.status !== 'live') return;
+    const remaining = this.lastUpdate + 60000 - Date.now();
+    if (remaining > 0)
+      this.freshnessTimer = setTimeout(this.checkFreshness, remaining);
+    else this.update({ status: 'stale' });
+  };
+  private refreshed() {
+    this.lastUpdate = Date.now();
+    this.freshnessTimer ??= setTimeout(this.checkFreshness, 60000);
+  }
 
   constructor(
     private readonly options: FeedOptions<TTicker, TInterval, TMessage>
@@ -113,6 +143,8 @@ export class MarketChartFeedSession<
               ? 'historical'
               : this.snapshot.status,
           error: null,
+          ...barSnapshot(candles),
+          historyRevision: this.snapshot.historyRevision + 1,
           lastPrice: latestPrice(candles) ?? this.snapshot.lastPrice,
           allTimeExtremes: calculateAllTimeExtremes(candles),
         });
@@ -122,12 +154,20 @@ export class MarketChartFeedSession<
         pages.slice(this.appliedPageCount),
         adapter.maxCandles
       );
-      if (older.length > 0) {
-        charts.prependHistory(chartId, older);
+      const times = this.snapshot.barTimes;
+      const capacity = Math.max(0, adapter.maxCandles - times.length);
+      const added = capacity
+        ? older
+            .filter((bar) => bar.timestamp < (times[0] ?? Infinity))
+            .slice(-capacity)
+        : [];
+      if (added.length) {
+        charts.prependHistory(chartId, added);
         this.update({
+          barTimes: [...added.map((bar) => bar.timestamp), ...times],
           allTimeExtremes: extendAllTimeExtremes(
             this.snapshot.allTimeExtremes,
-            older
+            added
           ),
         });
       }
@@ -152,6 +192,7 @@ export class MarketChartFeedSession<
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    clearTimeout(this.freshnessTimer);
     this.liveSession = null;
     this.websocket?.close();
     this.websocket = null;
@@ -255,34 +296,58 @@ export class MarketChartFeedSession<
     session.bufferedCandles.clear();
     session.synchronized = true;
     this.hasBeenLive = true;
+    this.refreshed();
     this.update({
       status: 'live',
       error: null,
+      ...barSnapshot(history),
+      historyRevision: this.snapshot.historyRevision + 1,
       lastPrice: latestPrice(history) ?? lastPrice,
       allTimeExtremes: calculateAllTimeExtremes(history),
     });
   }
 
-  private applyMessage(message: TMessage, generation: number) {
+  private applyUpdates(candles: readonly OhlcCandle[]) {
     const { adapter, charts, chartId } = this.options;
+    // Retain the same index on intra-bar ticks. Only advance it for a new bar.
+    let extremes = this.snapshot.allTimeExtremes;
+    let accepted = false;
+    let times = this.snapshot.barTimes;
+    let lastPrice = this.snapshot.lastPrice;
+    for (const candle of candles) {
+      const end = times.at(-1) ?? -Infinity;
+      if (candle.timestamp < end) continue;
+      if (candle.timestamp > end) {
+        // The native append command retains every bar until setHistory.
+        // Cap REST history and resync caches, never shift this index alone.
+        times = [...times, candle.timestamp];
+      }
+      accepted = true;
+      extremes = extendAllTimeExtremes(extremes, [candle]);
+      lastPrice = candle.close;
+      charts.updateCandle(chartId, candle);
+      this.liveCandles.set(candle.timestamp, candle);
+      if (this.liveCandles.size > adapter.maxCandles) {
+        const oldest = this.liveCandles.keys().next().value;
+        if (oldest !== undefined) this.liveCandles.delete(oldest);
+      }
+    }
+    if (!accepted) return;
+    this.refreshed();
+    this.update({
+      status: 'live',
+      barTimes: times,
+      lastPrice,
+      allTimeExtremes: extremes,
+    });
+  }
+  private applyMessage(message: TMessage, generation: number) {
+    const { adapter } = this.options;
     try {
       const candles = adapter.parseMarketMessage(message);
       const session = this.sessionFor(generation);
       if (session.synchronized) {
-        for (const candle of candles) {
-          charts.updateCandle(chartId, candle);
-          this.liveCandles.set(candle.timestamp, candle);
-          if (this.liveCandles.size > adapter.maxCandles) {
-            const oldest = this.liveCandles.keys().next().value;
-            if (oldest !== undefined) this.liveCandles.delete(oldest);
-          }
-        }
-        this.update({
-          allTimeExtremes: extendAllTimeExtremes(
-            this.snapshot.allTimeExtremes,
-            candles
-          ),
-        });
+        this.applyUpdates(candles);
       } else {
         candles.forEach((candle) =>
           session.bufferedCandles.set(candle.timestamp, candle)
@@ -293,8 +358,6 @@ export class MarketChartFeedSession<
           );
         }
       }
-      const price = latestPrice(candles);
-      if (price != null) this.update({ lastPrice: price });
     } catch (cause) {
       this.websocket?.reportProtocolError(generation, cause);
     }

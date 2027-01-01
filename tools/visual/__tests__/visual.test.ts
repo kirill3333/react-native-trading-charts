@@ -6,21 +6,24 @@ import { compare } from '../compare';
 import { frames } from '../fixtures';
 
 describe('visual regression checks', () => {
-  it.each(['ios', 'android'])('has a complete %s reference set', (platform) => {
-    const directory = join(__dirname, '..', 'goldens', platform);
-    const names = frames.map(({ name }) => name + '.png');
-    expect(
-      readdirSync(directory)
-        .filter((name) => name.endsWith('.png'))
-        .sort()
-    ).toEqual(names.sort());
-    for (const { name, width, height } of frames) {
-      const reference = PNG.sync.read(
-        readFileSync(join(directory, name + '.png'))
-      );
-      expect([reference.width, reference.height]).toEqual([width, height]);
+  it.each(['ios', 'ios-27', 'android'])(
+    'has a complete %s reference set',
+    (platform) => {
+      const directory = join(__dirname, '..', 'goldens', platform);
+      const names = frames.map(({ name }) => name + '.png');
+      expect(
+        readdirSync(directory)
+          .filter((name) => name.endsWith('.png'))
+          .sort()
+      ).toEqual(names.sort());
+      for (const { name, width, height } of frames) {
+        const reference = PNG.sync.read(
+          readFileSync(join(directory, name + '.png'))
+        );
+        expect([reference.width, reference.height]).toEqual([width, height]);
+      }
     }
-  });
+  );
 
   it('flags a single changed pixel and marks its location in the diff', () => {
     const original = new PNG({ width: 2, height: 1 });

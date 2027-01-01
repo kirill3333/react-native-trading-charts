@@ -4,91 +4,203 @@ description: 'Load data, manage series and control a native chart through Tradin
 
 # TradingCharts
 
-`TradingCharts` is the command API for a mounted chart's data and state. Use it to load history, apply feed updates, manage extra series or move the viewport from a button in your screen. The [view component](/docs/api/view) supplies the layout and appearance; commands act on its native chart.
-
-Every method takes the view's `chartId` first. For example, `setHistory('btc-1m', candles)` replaces the data in the view whose ID is `btc-1m`. Keep the ID stable while that view is mounted and use a different ID for each simultaneous chart.
-
-Import `TradingCharts` from `react-native-trading-charts`. Most methods perform a write and return `void`. `getCandles` and `getPriceLines` return promises because they read a snapshot from the native chart.
+Import `TradingCharts` from `react-native-trading-charts`. Every method takes the [view's chartId](/docs/api/view) first.
 
 ## Lifecycle and errors
 
-The following validation and lifecycle rules apply to every method. Every method requires a non-blank chart ID. Writes return `void`, so the return value does not confirm that native code applied the command. Before mount, the native registry holds writes in a bounded queue. A new queued `setHistory` replaces previous queued work, and the registry may drop streaming commands if the queue fills. Reads require a mounted view and are not queued.
-
-JavaScript rejects malformed inputs with `TypeError`: invalid identifiers, non-finite values, negative volume/size, invalid OHLC bounds, unsafe or negative millisecond timestamps, unsorted arrays, mixed data shapes, or invalid options. For synchronous write methods these errors are thrown immediately; async reads reject their promise. Runtime references (pane, scale or source) must also match the mounted chart. The API does not return a separate acknowledgement or result for native writes.
-
-Both reads reject with `E_CHART_NOT_MOUNTED` when the chart is unregistered. Handle rejection, including when the screen unmounts before a read completes.
+- **Methods returning `void`** send commands without acknowledgment. Before mount, the registry queues writes by chart ID. `setHistory` replaces pending main history, candle and trade updates. `clear` discards pending data for all series. When the queue fills, the registry drops the oldest streaming updates first.
+- **Methods returning promises** require a mounted chart. They reject with `E_CHART_NOT_MOUNTED` if the view is missing when the command runs. A resolved promise reports engine state. The frame may appear later.
+- **Input validation** runs in JavaScript. Invalid IDs, unordered data, invalid OHLC bounds and unsupported options can cause a `TypeError`. Synchronous methods throw immediately and async methods reject their promises.
 
 ## Methods
 
-| Method                                  | Returns                       |
-| --------------------------------------- | ----------------------------- |
-| [addSeries](#addseries)                 | `void`                        |
-| [setSeriesData](#setseriesdata)         | `void`                        |
-| [prependSeriesData](#prependseriesdata) | `void`                        |
-| [updateSeriesData](#updateseriesdata)   | `void`                        |
-| [removeSeries](#removeseries)           | `void`                        |
-| [setSeriesLegendVisible](#setserieslegendvisible) | `void` |
-| [setPaneHeight](#setpaneheight)         | `void`                        |
-| [setHistory](#sethistory)               | `void`                        |
-| [prependHistory](#prependhistory)       | `void`                        |
-| [updateCandle](#updatecandle)           | `void`                        |
-| [updateTrade](#updatetrade)             | `void`                        |
-| [updateTrades](#updatetrades)           | `void`                        |
-| [getCandles](#getcandles)               | `Promise<OhlcCandle[]>`       |
-| [setPriceLine](#setpriceline)           | `void`                        |
-| [removePriceLine](#removepriceline)     | `void`                        |
-| [clearPriceLines](#clearpricelines)     | `void`                        |
-| [getPriceLines](#getpricelines)         | `Promise<PriceLineOptions[]>` |
-| [zoom](#zoom)                           | `void`                        |
-| [scrollToRealTime](#scrolltorealtime)   | `void`                        |
-| [fitContent](#fitcontent)               | `void`                        |
-| [clear](#clear)                         | `void`                        |
+| Task | Commands |
+| --- | --- |
+| Main series | [setHistory](#sethistory), [prependHistory](#prependhistory), [updateCandle](#updatecandle), [updateTrade](#updatetrade), [updateTrades](#updatetrades), [getCandles](#getcandles), [clear](#clear) |
+| Time navigation | [getVisibleTimeRange](#getvisibletimerange), [setVisibleTimeRange](#setvisibletimerange), [scrollToTime](#scrolltotime), [setCrosshair](#setcrosshair) |
+| Viewport | [zoom](#zoom), [scrollToRealTime](#scrolltorealtime), [fitContent](#fitcontent) |
+| Additional series and panes | [addSeries](#addseries), [setSeriesData](#setseriesdata), [prependSeriesData](#prependseriesdata), [updateSeriesData](#updateseriesdata), [removeSeries](#removeseries), [setSeriesLegendVisible](#setserieslegendvisible), [setPaneHeight](#setpaneheight) |
+| Price lines | [setPriceLine](#setpriceline), [removePriceLine](#removepriceline), [clearPriceLines](#clearpricelines), [getPriceLines](#getpricelines) |
 
-## addSeries {#addseries}
+## Main series
+
+See [history and streaming](/docs/data) for data shapes, pagination and feed examples.
+
+### setHistory {#sethistory}
+
+```ts
+setHistory(chartId: string, candles: ReadonlyArray<OhlcCandle>): void
+```
+
+Replace main history, clear selection and restore the initial scales. Use strictly increasing timestamps. An empty array clears the data in all series when the engine applies it. Before mount, it follows the [queue rules](#lifecycle-and-errors) for `setHistory`.
+
+### prependHistory {#prependhistory}
+
+```ts
+prependHistory(chartId: string, candles: ReadonlyArray<OhlcCandle>): void
+```
+
+Prepend older main candles in strictly increasing order. Use this for pagination. Fetch data before the first stored timestamp.
+
+### updateCandle {#updatecandle}
+
+```ts
+updateCandle(chartId: string, candle: OhlcCandle): void
+```
+
+Replace the last main candle at the same timestamp or append a newer one. Supply the complete OHLCV candle. Omitting volume resets it to zero. The engine ignores older candles.
+
+### updateTrade {#updatetrade}
+
+```ts
+updateTrade(chartId: string, trade: TradeEvent): void
+```
+
+Aggregate one raw trade using the configured resolution and calendar. Optional size defaults to zero. The engine ignores [late trades](/docs/data#stream-raw-trades), even within the current bucket.
+
+### updateTrades {#updatetrades}
+
+```ts
+updateTrades(chartId: string, trades: ReadonlyArray<TradeEvent>): void
+```
+
+Send trades in one native call. Timestamps may repeat but must never decrease. The [session policy](/docs/time-aggregation#aggregation-properties) determines whether to skip an off-session trade or reject the whole batch.
+
+### getCandles {#getcandles}
+
+```ts
+getCandles(chartId: string): Promise<OhlcCandle[]>
+```
+
+Return a copy of main history at the time of the read. An empty chart returns `[]`. Omitted volume reads back as zero.
+
+### clear {#clear}
+
+```ts
+clear(chartId: string): void
+```
+
+Clear the [selection](/docs/api/events#selection) and all series data, then reset viewport scales. The chart keeps series definitions, custom price lines, markers, drawings and range study settings. Use `clearPriceLines` to remove levels and `markers={[]}` to remove candle markers.
+
+## Time navigation {#navigation}
+
+Use nonnegative safe integers in milliseconds. The chart searches the loaded main series. A successful scroll or range change stops momentum and clears selection. A lookup miss leaves the viewport and selection unchanged.
+
+### getVisibleTimeRange {#getvisibletimerange}
+
+```ts
+getVisibleTimeRange(chartId: string): Promise<TimeRange | null>
+```
+
+Returns `null` without history or an initialized viewport. Logical spacing also returns `null` when only right padding is visible. The chart suppresses visible-range events until a candle returns. The meaning of [TimeRange](/docs/api/types#timerange) depends on `xAxis.spacing`.
+
+| Spacing | Inclusive `from` and `to` |
+| --- | --- |
+| `time` | Viewport edges including gaps and padding, rounded to milliseconds and clamped to the nonnegative safe integer range. |
+| `logical` | Timestamps of the first and last visible main candles. |
+
+Use this read for the current bounds. [onVisibleRangeChange](/docs/api/events#viewport-and-layout) skips empty gaps and changes that leave the visible indexes and count unchanged.
+
+### setVisibleTimeRange {#setvisibletimerange}
+
+```ts
+setVisibleTimeRange(chartId: string, range: TimeRange): Promise<TimeRange | null>
+```
+
+Pass `{ from, to }` with `from <= to`. The result contains the actual bounds after zoom and padding limits. Equal bounds center the current span on the target. Logical spacing also preserves the span when the range contains just one candle.
+
+The command returns `null` if the chart has no history, the window falls entirely outside loaded data, or a logical range contains no candles. With time spacing, a window can lie inside a gap between candles.
+
+### scrollToTime {#scrolltotime}
+
+```ts
+scrollToTime(chartId: string, target: TimeTarget & {
+  align?: 'start' | 'center' | 'end'
+}): Promise<TimeResult>
+```
+
+Move a candle to the start, center (default) or end of the plot at the current zoom. The same [TimeTarget](/docs/api/types#timetarget) rules apply to `setCrosshair` without a price. An [execution target](#setcrosshair) resolves its time bucket first.
+
+| `snap` | Match | `maxDistanceMs` |
+| --- | --- | --- |
+| `exact` (default) | Same timestamp | Omit |
+| `nearest` | Closest candle, earlier on a tie | Required, inclusive |
+| `previous` | Last candle at or before the timestamp | Required, inclusive |
+
+Both methods reject with `TypeError` if you pass `maxDistanceMs` with `snap: 'exact'` or omit `snap` while supplying a distance. This includes `maxDistanceMs: 0`. For `nearest` and `previous`, pass a nonnegative safe integer. A distance of zero requires an exact match.
+
+Check [TimeResult](/docs/api/types#timeresult) before using the resolved timestamp.
+
+| `status` | Meaning |
+| --- | --- |
+| `applied` | `timestamp` identifies the matched candle. `clamped` tells you whether a viewport limit prevented the requested alignment. |
+| `outsideData` | `side` is `before` the first candle or `after` the last. This check runs before snap tolerance. |
+| `gap` | The timestamp falls within loaded history but no candle satisfies the match rules. |
+| `empty` | The chart has no candles or the viewport has yet to initialize. |
+
+A trade inside the most recent open candle can be later than the last loaded candle timestamp. Pass that candle's opening time to select it.
+
+### setCrosshair {#setcrosshair}
+
+```ts
+setCrosshair(chartId: string, target: (TimeTarget & { price?: number }) | null): Promise<TimeResult | null>
+```
+
+With an exact execution target `{ timestamp, price }`, supply the execution time. The engine resolves the candle through the configured time bucket. The price must be finite. `nearest` and `previous` are incompatible with an execution price.
+
+Without `price`, select a visible main candle at its close without scrolling. A match returns `applied` with `clamped: false`. A miss returns the same statuses as `scrollToTime`. Pass `null` to clear selection and resolve to `null`.
+
+For a matched target, the promise rejects with `E_CROSSHAIR_DISABLED` if selection is disabled or `E_BAR_NOT_VISIBLE` if the candle is offscreen. Selection changes use [onSelectedCandleChange](/docs/api/events#selection). See [how to scroll and select a candle](/docs/gestures#inspect-a-candle).
+
+## Viewport
+
+These commands clear the crosshair and work with touch gestures disabled. Only user gestures emit scale events.
+
+### zoom {#zoom}
+
+```ts
+zoom(chartId: string, scale: number): void
+```
+
+Multiply the current horizontal zoom by a finite positive factor. The right edge stays fixed unless the viewport hits a limit. A factor of `2` halves the visible span, and `0.5` doubles it.
+
+### scrollToRealTime {#scrolltorealtime}
+
+```ts
+scrollToRealTime(chartId: string): void
+```
+
+Scroll to the latest data while preserving horizontal and vertical scales.
+
+### fitContent {#fitcontent}
+
+```ts
+fitContent(chartId: string): void
+```
+
+Fit all main candles horizontally. Reset the main pane to `yAxis.defaultScale` and the other panes to scale 1.
+
+## Additional series and panes
+
+Declare the [pane and price scale](/docs/panes) before adding a series. For a comparison chart, see [additional series](/docs/additional-series#runtime-comparison-series).
+
+### addSeries {#addseries}
 
 ```ts
 addSeries(chartId: string, options: AdditionalChartSeriesOptions): void
 ```
 
-Add or configure a runtime series. Its pane and price scale must already exist. The ID `main` is reserved. Derived sources must reference a data-backed OHLC series.
+Add a runtime series with an unused ID. The native engine rejects duplicate IDs and leaves the existing series unchanged. The ID `main` is reserved. See [series ownership](/docs/additional-series) before mixing runtime and declarative series.
 
-Options/data: [AdditionalChartSeriesOptions](/docs/api/types#additionalchartseriesoptions).
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.addSeries(chartId, {
-    seriesId: 'comparison',
-    type: 'line',
-    paneId: 'main',
-    priceScaleId: 'main',
-    appearance: { color: '#F5A623', width: 2 },
-  });
-}
-```
-
-## setSeriesData {#setseriesdata}
+### setSeriesData {#setseriesdata}
 
 ```ts
 setSeriesData(chartId: string, seriesId: string, points: ReadonlyArray<ChartSeriesDataPoint>): void
 ```
 
-Replace an additional series' own data. Supply either OHLC candles or histogram points, with strictly increasing timestamps; do not mix the two shapes in one array. Derived volume and indicators follow their source and do not accept direct data writes.
+Replace the data for one additional series. Pass strictly ordered [OHLC candles or histogram points](/docs/api/types#chartseriesdatapoint) of a single kind. For derived series, update the source instead.
 
-Options/data: [ChartSeriesDataPoint](/docs/api/types#chartseriesdatapoint).
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.setSeriesData(chartId, 'comparison', [
-    { timestamp: 1720000000000, open: 100, high: 104, low: 99, close: 102 },
-  ]);
-}
-```
-
-## prependSeriesData {#prependseriesdata}
+### prependSeriesData {#prependseriesdata}
 
 ```ts
 prependSeriesData(chartId: string, seriesId: string, points: ReadonlyArray<ChartSeriesDataPoint>): void
@@ -96,352 +208,70 @@ prependSeriesData(chartId: string, seriesId: string, points: ReadonlyArray<Chart
 
 Prepend strictly older points to an additional data-backed series. Use the same point shape as its existing data.
 
-Options/data: [ChartSeriesDataPoint](/docs/api/types#chartseriesdatapoint).
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.prependSeriesData(chartId, 'comparison', [
-    { timestamp: 1719999940000, open: 98, high: 102, low: 97, close: 100 },
-  ]);
-}
-```
-
-## updateSeriesData {#updateseriesdata}
+### updateSeriesData {#updateseriesdata}
 
 ```ts
 updateSeriesData(chartId: string, seriesId: string, point: ChartSeriesDataPoint): void
 ```
 
-Replace the last point at an equal timestamp or append a newer point. It must match the additional series data shape. Use it for the latest point; it cannot edit an arbitrary earlier point.
+Replace the last point at an equal timestamp or append a newer point. It must match the additional series data shape. Earlier points stay unchanged.
 
-Options/data: [ChartSeriesDataPoint](/docs/api/types#chartseriesdatapoint).
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.updateSeriesData(chartId, 'comparison', {
-    timestamp: 1720000060000,
-    open: 102,
-    high: 105,
-    low: 101,
-    close: 104,
-  });
-}
-```
-
-## removeSeries {#removeseries}
+### removeSeries {#removeseries}
 
 ```ts
 removeSeries(chartId: string, seriesId: string): void
 ```
 
-Remove a non-main series. Removing a composite MACD series removes all of its components. `main` is rejected in JavaScript.
+Remove an additional series and any indicators derived from it. Passing `main` throws a `TypeError`.
+
+### setSeriesLegendVisible {#setserieslegendvisible}
 
 ```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.removeSeries(chartId, 'comparison');
-}
+setSeriesLegendVisible(chartId: string, seriesId: string, visible: boolean): void
 ```
 
-## setSeriesLegendVisible {#setserieslegendvisible}
+Toggle a derived series legend without hiding the plot or its selection values. Applies to volume, SMA, EMA, Bollinger Bands, RSI, MACD, Williams %R and KDJ. A later declarative configuration reapplies `legendVisible` (default `true`).
 
-```ts
-TradingCharts.setSeriesLegendVisible(chartId, seriesId, false);
-```
-
-Shows or hides the legend of an existing SMA, EMA, BOLL, OHLCV volume, RSI, MACD, Williams %R or KDJ series. The plot and the selection event still include the series. The command can be queued after `addSeries` before the chart mounts. The next declarative configuration applies its own `legendVisible` value, which defaults to `true`.
-
-## setPaneHeight {#setpaneheight}
+### setPaneHeight {#setpaneheight}
 
 ```ts
 setPaneHeight(chartId: string, paneId: string, heightWeight: number): void
 ```
 
-Set a declared pane's relative height weight. The weight must be finite and greater than zero; the value represents a proportion of the layout rather than a pixel height.
+Set a positive finite relative weight. The pane receives a share of the available height, subject to minimum heights.
 
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
+## Price lines
 
-export function example(chartId: string) {
-  TradingCharts.setPaneHeight(chartId, 'main', 3);
-}
-```
+These commands manage [horizontal levels](/docs/price-markers) in the main pane. The [markers prop](/docs/candle-markers) controls events on candles.
 
-## setHistory {#sethistory}
-
-```ts
-setHistory(chartId: string, candles: ReadonlyArray<OhlcCandle>): void
-```
-
-Replace main OHLC history and restore configured initial scales. Candles must have strictly increasing timestamps; an empty array clears main history.
-
-Options/data: [OhlcCandle](/docs/api/types#ohlccandle).
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.setHistory(chartId, [
-    {
-      timestamp: 1720000000000,
-      open: 100,
-      high: 104,
-      low: 99,
-      close: 102,
-      volume: 12,
-    },
-  ]);
-}
-```
-
-## prependHistory {#prependhistory}
-
-```ts
-prependHistory(chartId: string, candles: ReadonlyArray<OhlcCandle>): void
-```
-
-Prepend older main candles in strictly increasing order. Use this for pagination; fetch data before the first stored timestamp.
-
-Options/data: [OhlcCandle](/docs/api/types#ohlccandle).
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.prependHistory(chartId, [
-    { timestamp: 1719999940000, open: 98, high: 102, low: 97, close: 100 },
-  ]);
-}
-```
-
-## updateCandle {#updatecandle}
-
-```ts
-updateCandle(chartId: string, candle: OhlcCandle): void
-```
-
-Replace the last main candle at the same timestamp or append a newer one. Supply the complete OHLCV candle; the supplied volume replaces the previous volume.
-
-Options/data: [OhlcCandle](/docs/api/types#ohlccandle).
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.updateCandle(chartId, {
-    timestamp: 1720000060000,
-    open: 102,
-    high: 105,
-    low: 101,
-    close: 104,
-    volume: 3,
-  });
-}
-```
-
-## updateTrade {#updatetrade}
-
-```ts
-updateTrade(chartId: string, trade: TradeEvent): void
-```
-
-Aggregate one raw trade using the configured resolution and calendar. Optional size defaults to zero. Trades older than the current aggregate are ignored.
-
-Options/data: [TradeEvent](/docs/api/types#tradeevent).
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.updateTrade(chartId, {
-    timestamp: 1720000061000,
-    price: 104,
-    size: 0.5,
-  });
-}
-```
-
-## updateTrades {#updatetrades}
-
-```ts
-updateTrades(chartId: string, trades: ReadonlyArray<TradeEvent>): void
-```
-
-Aggregate a non-decreasing trade batch in one native call. Equal timestamps are allowed. Optional size defaults to zero.
-
-Options/data: [TradeEvent](/docs/api/types#tradeevent).
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.updateTrades(chartId, [
-    { timestamp: 1720000061000, price: 104, size: 0.5 },
-    { timestamp: 1720000062000, price: 105, size: 0.2 },
-  ]);
-}
-```
-
-## getCandles {#getcandles}
-
-```ts
-getCandles(chartId: string): Promise<OhlcCandle[]>
-```
-
-Return a copy of the main OHLCV history captured at a single point in time. A mounted empty chart returns `[]`; omitted input volume is returned as zero.
-
-Options/data: [OhlcCandle](/docs/api/types#ohlccandle).
-
-Rejects with `E_CHART_NOT_MOUNTED` if the native view is unavailable. Catch the returned promise at the call site.
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export async function example(chartId: string) {
-  return await TradingCharts.getCandles(chartId);
-}
-```
-
-## setPriceLine {#setpriceline}
+### setPriceLine {#setpriceline}
 
 ```ts
 setPriceLine(chartId: string, options: PriceLineOptions): void
 ```
 
-Create or update a custom main-pane marker by ID. Updating preserves insertion order. The ID and label must be non-blank, price finite, and color a six- or eight-digit hex value.
+Create or update a level by ID. Updating preserves insertion order. See [PriceLineOptions](/docs/price-markers#options-and-styling) for required fields. Set [`appearance.priceLines.pinToEdge`](/docs/price-markers#visibility-and-lifetime) on the view to keep off-screen labels visible.
 
-Options/data: [PriceLineOptions](/docs/api/types#pricelineoptions).
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.setPriceLine(chartId, {
-    id: 'target',
-    price: 105,
-    label: 'Target',
-    color: '#FF9457',
-  });
-}
-```
-
-## removePriceLine {#removepriceline}
+### removePriceLine {#removepriceline}
 
 ```ts
 removePriceLine(chartId: string, priceLineId: string): void
 ```
 
-Remove a custom marker by its non-blank ID.
+Remove one level by its nonblank ID.
 
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.removePriceLine(chartId, 'target');
-}
-```
-
-## clearPriceLines {#clearpricelines}
+### clearPriceLines {#clearpricelines}
 
 ```ts
 clearPriceLines(chartId: string): void
 ```
 
-Remove all custom price markers, leaving market data intact.
+Remove all custom levels. Market data, current price and candle markers stay in place.
 
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.clearPriceLines(chartId);
-}
-```
-
-## getPriceLines {#getpricelines}
+### getPriceLines {#getpricelines}
 
 ```ts
 getPriceLines(chartId: string): Promise<PriceLineOptions[]>
 ```
 
-Read all markers in insertion order, including off-screen ones. A mounted chart with no markers returns `[]`.
-
-Options/data: [PriceLineOptions](/docs/api/types#pricelineoptions).
-
-Rejects with `E_CHART_NOT_MOUNTED` if the native view is unavailable. Catch the returned promise at the call site.
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export async function example(chartId: string) {
-  return await TradingCharts.getPriceLines(chartId);
-}
-```
-
-## zoom {#zoom}
-
-```ts
-zoom(chartId: string, scale: number): void
-```
-
-Set a finite positive horizontal scale anchored to the right edge. Works even when touch zoom is disabled and does not emit gesture scale events.
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.zoom(chartId, 2);
-}
-```
-
-## scrollToRealTime {#scrolltorealtime}
-
-```ts
-scrollToRealTime(chartId: string): void
-```
-
-Smoothly return to the latest loaded data while preserving horizontal and price scales. Does not emit gesture scale events.
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.scrollToRealTime(chartId);
-}
-```
-
-## fitContent {#fitcontent}
-
-```ts
-fitContent(chartId: string): void
-```
-
-Fit all loaded main history and restore automatic Y scaling. Does not emit gesture scale events.
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.fitContent(chartId);
-}
-```
-
-## clear {#clear}
-
-```ts
-clear(chartId: string): void
-```
-
-Clear market data while preserving custom price markers. Use `clearPriceLines` separately to remove those.
-
-```ts
-import { TradingCharts } from 'react-native-trading-charts';
-
-export function example(chartId: string) {
-  TradingCharts.clear(chartId);
-}
-```
+Read all levels in insertion order, including offscreen levels. A chart without levels returns `[]`.

@@ -5,6 +5,27 @@ import Foundation
 import XCTest
 
 final class LegendRegistryTests: XCTestCase {
+  func testNavigationRequiresMountedChartAndDoesNotReplay() {
+    let registry = TradingChartsRegistry()
+    let target = LegendCommandRecorder()
+    var failures = 0
+    var results: [[NSNumber]] = []
+    func navigate() {
+      registry.navigate(
+        forChart: "chart", action: "scrollToTime", first: 42, second: 0,
+        snap: "exact", align: "center", success: { results.append($0) }, failure: { failures += 1 }
+      )
+    }
+    navigate()
+    registry.registerView(target, chartId: "chart")
+    XCTAssertTrue(results.isEmpty)
+    XCTAssertTrue(target.commands.isEmpty)
+    navigate()
+    XCTAssertEqual(failures, 1)
+    XCTAssertEqual(results, [[0, 42, 0]])
+    XCTAssertEqual(target.commands, ["scrollToTime"])
+  }
+
   func testOverflowPreservesSeriesCreationAndInitialData() {
     let registry = TradingChartsRegistry()
     let target = LegendCommandRecorder()
@@ -51,6 +72,10 @@ private final class LegendCommandRecorder: NSObject, TradingChartsCommandTarget 
   func removePriceLine(_ id: String) {}
   func clearPriceLines() {}
   func priceLinesJson() -> String { "[]" }
+  func navigate(_ action: String, first: Double, second: Double, snap: String, align: String) -> [NSNumber] {
+    commands.append(action)
+    return [0, NSNumber(value: first), NSNumber(value: second)]
+  }
   func zoomByScale(_ scale: Double) {}
   func scrollChartToRealTime() {}
   func fitChartContent() {}

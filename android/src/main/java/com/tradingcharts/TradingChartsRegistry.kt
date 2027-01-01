@@ -132,9 +132,8 @@ internal object TradingChartsRegistry {
 
   fun clearPriceLines(chartId: String) = enqueue(chartId, Command.ClearPriceLines)
 
-  fun getPriceLines(chartId: String, onSuccess: (String) -> Unit, onError: () -> Unit) = onMain {
-    val view = entries[chartId]?.view?.get()
-    if (view == null) onError() else onSuccess(view.priceLinesJson())
+  fun withMountedChart(chartId: String, run: (TradingChartsView?) -> Unit) = onMain {
+    run(entries[chartId]?.view?.get())
   }
 
   fun zoom(chartId: String, scale: Double) = enqueue(chartId, Command.Zoom(scale))
@@ -142,19 +141,6 @@ internal object TradingChartsRegistry {
   fun scrollToRealTime(chartId: String) = enqueue(chartId, Command.ScrollToRealTime)
 
   fun fitContent(chartId: String) = enqueue(chartId, Command.FitContent)
-
-  fun getCandles(
-      chartId: String,
-      onSuccess: (DoubleArray) -> Unit,
-      onError: () -> Unit,
-  ) = onMain {
-    val view = entries[chartId]?.view?.get()
-    if (view == null) {
-      onError()
-    } else {
-      onSuccess(view.candles())
-    }
-  }
 
   fun clear(chartId: String) = onMain {
     val entry = entries[chartId] ?: return@onMain

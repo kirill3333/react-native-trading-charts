@@ -37,6 +37,8 @@ class ChartEngineHandle {
             RendererCapabilities{rings, palette_rects, candles, strokes,
                                  sdf_candles, fill_spans, crosshairs})) {}
 
+  void DisableInstancing() { engine_->DisableInstancing(); }
+
   UpdateStatus ApplyConfiguration(const ChartConfig& config,
                                   const PaneVector& panes, bool resizable,
                                   const SeriesVector& series) {
@@ -69,6 +71,27 @@ class ChartEngineHandle {
   }
   bool SetPaneHeight(const std::string& pane_id, double height_weight) {
     return engine_->SetPaneHeight(pane_id, height_weight);
+  }
+  int SelectDrawing(float x, float y) { return engine_->SelectDrawing(x, y); }
+  bool BeginDrawingDrag(float x, float y) {
+    return engine_->BeginDrawingDrag(x, y);
+  }
+  bool MoveDrawing(float x, float y) { return engine_->MoveDrawing(x, y); }
+  DrawingEdit EndDrawingDrag(bool commit) {
+    return engine_->EndDrawingDrag(commit);
+  }
+  bool SetDrawings(const double* values, size_t count) {
+    return engine_->SetDrawings(values, count);
+  }
+  bool SetMarkerAnchors(const double* values, size_t count) {
+    return engine_->SetMarkerAnchors(values, count, 9);
+  }
+  bool SetLevelStyle(const std::string& id, int stroke) {
+    return engine_->SetLevelStyle(id, stroke);
+  }
+  bool PreviewLevel(const std::string& id, double expected, double price,
+                    bool active) {
+    return engine_->PreviewLevel(id, expected, price, active);
   }
   bool SetPriceLine(const PriceLine& price_line) {
     return engine_->SetPriceLine(price_line);
@@ -110,6 +133,7 @@ class ChartEngineHandle {
   void Clear() { engine_->Clear(); }
   void ResetForReuse() { engine_->ResetForReuse(); }
 
+  bool PanY(float delta, bool reset) { return engine_->PanY(delta, reset); }
   bool Pan(float delta_pixels) { return engine_->Pan(delta_pixels); }
   bool Zoom(double scale, float focus_x) {
     return engine_->Zoom(scale, focus_x);
@@ -125,6 +149,13 @@ class ChartEngineHandle {
   void FitContent() { engine_->FitContent(); }
   void SetCrosshair(bool active, float x, float y) {
     engine_->SetCrosshair(active, x, y);
+  }
+  uint64_t Revision() const { return engine_->Revision(); }
+  PlotHit PlotValueAt(float x, float y) { return engine_->PlotValueAt(x, y); }
+  NavigationResult Navigate(const std::string& action, double first,
+                            double second, const std::string& snap,
+                            const std::string& align) {
+    return engine_->Navigate(action, first, second, snap, align);
   }
   YAxisHitResult YAxisValueAt(float y) {
     const auto value = engine_->YAxisValueAt(y);
@@ -169,6 +200,11 @@ class RenderSnapshotHandle {
     return snapshot_ && snapshot_->content_geometry
                ? snapshot_->content_geometry->triangle_floats : 0;
   }
+  std::uint32_t InstanceMask() const {
+    return snapshot_ && snapshot_->content_geometry
+               ? snapshot_->content_geometry->instance_mask
+               : 0;
+  }
   size_t DrawBatchCount() const {
     return snapshot_ && snapshot_->content_geometry
                ? snapshot_->content_geometry->batches.size() : 0;
@@ -188,6 +224,12 @@ class RenderSnapshotHandle {
     return snapshot_ ? snapshot_->overlay_vertices.size() : 0;
   }
 
+  size_t MarkerCount() const {
+    return snapshot_->marker_points ? snapshot_->marker_points->size() : 0;
+  }
+  MarkerPoint MarkerAt(size_t index) const {
+    return snapshot_->marker_points->at(index);
+  }
   double VisibleXMin() const { return snapshot_->visible_x_min; }
   double VisibleXMax() const { return snapshot_->visible_x_max; }
   double HorizontalScale() const { return snapshot_->horizontal_scale; }
@@ -198,6 +240,7 @@ class RenderSnapshotHandle {
   double VisibleYMax() const { return snapshot_->visible_y_max; }
   double YAxisScale() const { return snapshot_->y_axis_scale; }
   double CurrentPrice() const { return snapshot_->current_price; }
+  double CrosshairTime() const {return snapshot_->crosshair_time;}
   double CrosshairPrice() const { return snapshot_->crosshair_price; }
   double SelectedChange() const { return snapshot_->selected_change; }
   double SelectedChangePercent() const {
@@ -255,6 +298,28 @@ class RenderSnapshotHandle {
     return snapshot_->crosshair_series_values.at(index);
   }
   size_t PriceLineCount() const { return snapshot_->price_lines.size(); }
+  // Positions change on every scale gesture. Compare presentation inputs
+  // in place so unchanged line strings never need to cross into Swift.
+  bool MatchesLineLabels(const RenderSnapshotHandle& other) const {
+    const auto& left = snapshot_->price_lines;
+    const auto& right = other.snapshot_->price_lines;
+    if (left.size() != right.size()) {
+      return false;
+    }
+    for (size_t i = 0; i < left.size(); ++i) {
+      const auto& a = left[i];
+      const auto& b = right[i];
+      if (a.price != b.price || a.id != b.id || a.label != b.label ||
+          a.color.r != b.color.r || a.color.g != b.color.g ||
+          a.color.b != b.color.b || a.color.a != b.color.a) {
+        return false;
+      }
+    }
+    return true;
+  }
+  float PriceLineY(size_t index) const {
+    return snapshot_->price_lines.at(index).y;
+  }
   PriceLineSnapshot PriceLineAt(size_t index) const {
     return snapshot_->price_lines.at(index);
   }

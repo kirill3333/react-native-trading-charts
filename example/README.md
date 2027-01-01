@@ -48,6 +48,14 @@ Then, and every time you update your native dependencies, run:
 bundle exec pod install
 ```
 
+See the [chart walkthrough](../CHART-UX.md#using-the-example) for Lab,
+paper TP/SL, drawing tools, session memory and linked replay.
+
+The iOS deployment target is 15.1. The example starts React Native in a
+single `UIWindowScene` through `SceneDelegate`. This keeps the launch path
+compatible with iOS 27. The library uses the host application's window and
+does not require the host to adopt the example's scene delegate.
+
 The simulator does not require signing configuration. To run the example on a
 physical device, create a local signing config that will not be committed:
 

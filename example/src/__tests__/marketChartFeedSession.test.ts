@@ -111,6 +111,57 @@ async function flush() {
 }
 
 describe('market chart feed sessions', () => {
+  it('shares the marker time index across ticks and matches native appends past the REST limit', async () => {
+    const h = harness(3);
+    h.session.start();
+    h.ready();
+    await flush();
+    const current = () => h.publish.mock.lastCall![0];
+    h.message(candle(100, 12));
+    h.message(candle(101));
+    const history = current().barTimes;
+    expect(history).toEqual([100, 101]);
+    h.message(candle(101, 13));
+    expect(current().barTimes).toBe(history);
+    expect(current().lastPrice).toBe(13);
+    h.message(candle(102));
+    h.message(candle(103));
+    expect(current().barTimes).toEqual([100, 101, 102, 103]);
+    h.session.applyHistory([[candle(100)], [candle(90)]]);
+    expect(h.charts.prependHistory).not.toHaveBeenCalled();
+  });
+  it('prepends only the non-overlapping page suffix that fits both stores', () => {
+    const h = harness(3);
+    const recent = [candle(100), candle(101)];
+    h.session.applyHistory([recent]);
+    h.session.applyHistory([recent, [candle(98), candle(99), candle(100)]]);
+    expect(h.charts.prependHistory).toHaveBeenCalledWith('chart', [candle(99)]);
+    expect(h.publish.mock.lastCall![0].barTimes).toEqual([99, 100, 101]);
+  });
+  it('marks a quiet feed stale until the next accepted candle and stops on disposal', async () => {
+    jest.useFakeTimers();
+    const h = harness();
+    cleanups.push(() => {
+      jest.useRealTimers();
+    });
+    const status = () => h.publish.mock.calls.at(-1)?.[0].status;
+    h.session.start();
+    h.ready();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(status()).toBe('live');
+    jest.advanceTimersByTime(45000);
+    h.message(candle(101));
+    jest.advanceTimersByTime(59999);
+    expect(status()).toBe('live');
+    h.message(candle(100));
+    jest.advanceTimersByTime(1);
+    expect(status()).toBe('stale');
+    h.message(candle(101, 11));
+    expect(status()).toBe('live');
+    h.session.dispose();
+    jest.advanceTimersByTime(60000);
+    expect(status()).toBe('live');
+  });
   it('starts once and ignores all work after disposal', () => {
     const h = harness();
     expect(h.connect).not.toHaveBeenCalled();
@@ -153,6 +204,8 @@ describe('market chart feed sessions', () => {
       status: 'live',
       error: null,
       lastPrice: 13,
+      barTimes: [100, 101, 102],
+      historyRevision: 1,
       allTimeExtremes: { low: 9, high: 14 },
     });
   });
@@ -276,6 +329,7 @@ describe('market chart feed sessions', () => {
       expected,
     ]);
     h.session.applyHistory([expected, [candle(99)]]);
+    expect(h.publish.mock.lastCall?.[0]).toMatchObject({});
     expect(h.charts.prependHistory).toHaveBeenLastCalledWith('chart', [
       candle(99),
     ]);

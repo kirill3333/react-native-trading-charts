@@ -35,6 +35,32 @@ struct ResolvedChartConfiguration {
 }
 
 enum ChartConfigurationDecoder {
+  private static func priceStroke(_ line: JSONDictionary) -> NativePriceStroke {
+    var stroke = NativePriceStroke()
+    stroke.visible = line.number("visible")?.boolValue ?? true
+    if let width = line.number("width") { stroke.width = width.floatValue }
+    stroke.opacity = line.number("opacity")?.floatValue ?? 1
+    switch line.string("style") {
+    case "solid": stroke.style = .solid
+    case "dotted": stroke.style = .dotted
+    default: stroke.style = .dashed
+    }
+    return stroke
+  }
+
+  private static func applyPriceStrokes(_ appearance: JSONDictionary, config: inout NativeChartConfig) {
+    config.current_price_stroke = priceStroke(appearance.dictionary("currentPrice").dictionary("line"))
+    let levels = appearance.dictionary("priceLines")
+    let line = levels.dictionary("line")
+    config.price_line_stroke = priceStroke(line)
+    config.pin_price_lines_to_edge = levels.number("pinToEdge")?.boolValue ?? false
+    config.inline_price_labels = ["left", "right"].contains(levels.dictionary("label").string("position"))
+    if let color = line.stringOrNil("color") {
+      config.override_price_line_color = true
+      config.price_line_color = colorFromHex(color, fallback: config.up)
+    }
+  }
+
   private static func applyBaseline(
     series: JSONDictionary, appearance: JSONDictionary, defaults: SeriesAppearanceDefaults,
     config: inout NativeChartConfig
@@ -47,6 +73,30 @@ enum ChartConfigurationDecoder {
     config.line_dashed = defaults.baselineDashed
     config.line_rounded = appearance.number("rounded")?.boolValue ?? true
     config.line_gradient_enabled = false
+  }
+
+  private static func applyCursor(
+    _ crosshair: JSONDictionary, labels tooltipLabels: JSONDictionary,
+    appearance tooltipAppearance: JSONDictionary, config: inout NativeChartConfig
+  ) {
+    config.crosshair_enabled = crosshair.bool("enabled")
+    let activation = crosshair.string("activation")
+    config.crosshair_hold = activation != "tap" && activation != "manual"
+    config.crosshair_tap = activation != "longPress" && activation != "manual"
+    config.crosshair_offset = crosshair.float("offsetY")
+    config.crosshair_haptics = crosshair.bool("haptics")
+    config.crosshair_snap = Int32(["bar", "close", "ohlc", "free"].firstIndex(of: crosshair.string("snap")) ?? 0)
+    config.show_tooltip = crosshair.bool("showTooltip")
+    config.tooltip_background_opacity = tooltipAppearance.number("backgroundOpacity")?.floatValue ?? 1
+    config.crosshair_dashed = crosshair.string("lineStyle") == "dashed"
+    config.tooltip_label_open = nativeString(tooltipLabels.stringOrNil("open") ?? "Open")
+    config.tooltip_label_close = nativeString(tooltipLabels.stringOrNil("close") ?? "Close")
+    config.tooltip_label_high = nativeString(tooltipLabels.stringOrNil("high") ?? "High")
+    config.tooltip_label_low = nativeString(tooltipLabels.stringOrNil("low") ?? "Low")
+    config.tooltip_label_amplitude = nativeString(tooltipLabels.stringOrNil("amplitude") ?? "Amplitude")
+    config.tooltip_label_change_percent = nativeString(tooltipLabels.stringOrNil("changePercent") ?? "Change %")
+    config.tooltip_label_change = nativeString(tooltipLabels.stringOrNil("change") ?? "Change")
+    config.tooltip_label_volume = nativeString(tooltipLabels.stringOrNil("volume") ?? "Volume")
   }
 
   static func decode(_ json: String) -> ResolvedChartConfiguration? {
@@ -204,6 +254,7 @@ enum ChartConfigurationDecoder {
     )
     config.grid_opacity = gridAppearance.number("opacity")?.floatValue ?? 0.75
     config.crosshair_opacity = crosshairLineAppearance.number("opacity")?.floatValue ?? 0.85
+    applyPriceStrokes(appearance, config: &config)
     config.current_price_line_up = colorFromHex(currentLineAppearance.stringOrNil("upColor"), fallback: config.up)
     config.current_price_line_down = colorFromHex(currentLineAppearance.stringOrNil("downColor"), fallback: config.down)
     config.current_price_label_up = colorFromHex(
@@ -233,25 +284,18 @@ enum ChartConfigurationDecoder {
     config.currency_symbol = nativeString(format.stringOrNil("currencySymbol") ?? "")
     config.use_grouping = format.number("useGrouping")?.boolValue ?? true
     config.allow_pan = gestures.bool("pan")
+    config.pan_y = gestures.bool("panY")
+    config.allow_marker_overlap = root.bool("allowMarkerOverlap")
+    config.logarithmic = yAxis.string("scaleMode") == "log"
+    config.reference_price = yAxis.number("referencePrice")?.doubleValue ?? 0
+    config.right_padding = xAxis.number("rightPadding")?.doubleValue ?? 2.5
     config.allow_zoom = gestures.bool("zoom")
     config.allow_y_axis_scale = gestures.number("yAxisScale")?.boolValue ?? config.allow_zoom
     config.show_current_price = current.bool("visible")
     config.show_current_price_label = current.bool("showLabel")
     config.pin_current_price_to_edge = current.number("pinToEdge")?.boolValue ?? true
     config.show_price_extremes = priceExtremes.number("visible")?.boolValue ?? true
-    config.crosshair_enabled = crosshair.bool("enabled")
-    config.show_tooltip = crosshair.bool("showTooltip")
-    config.tooltip_background_opacity = tooltipAppearance.number("backgroundOpacity")?.floatValue ?? 1
-    config.crosshair_dashed = crosshair.string("lineStyle") == "dashed"
-    config.tooltip_label_open = nativeString(tooltipLabels.stringOrNil("open") ?? "Open")
-    config.tooltip_label_close = nativeString(tooltipLabels.stringOrNil("close") ?? "Close")
-    config.tooltip_label_high = nativeString(tooltipLabels.stringOrNil("high") ?? "High")
-    config.tooltip_label_low = nativeString(tooltipLabels.stringOrNil("low") ?? "Low")
-    config.tooltip_label_amplitude = nativeString(tooltipLabels.stringOrNil("amplitude") ?? "Amplitude")
-    config.tooltip_label_change_percent = nativeString(tooltipLabels.stringOrNil("changePercent") ?? "Change %")
-    config.tooltip_label_change = nativeString(tooltipLabels.stringOrNil("change") ?? "Change")
-    config.tooltip_label_volume = nativeString(tooltipLabels.stringOrNil("volume") ?? "Volume")
-
+    applyCursor(crosshair, labels: tooltipLabels, appearance: tooltipAppearance, config: &config)
     var panes = NativePaneVector()
     let paneItems = root.array("panes").compactMap { $0 as? JSONDictionary }
     for item in paneItems {

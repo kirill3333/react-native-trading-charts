@@ -16,6 +16,7 @@
 #include "cpp/chart_engine.h"
 #include "cpp/internal/config_constants.h"
 #include "cpp/internal/config_normalization.h"
+#include "cpp/internal/pane_layout.h"
 #include "cpp/internal/render_snapshot_builder.h"
 #include "cpp/internal/render_snapshot_builder_impl.h"
 #include "cpp/internal/trading_time.h"
@@ -57,13 +58,6 @@ constexpr double Hours(double count) {
 
 constexpr double Days(double count) {
   return count * static_cast<double>(kMillisecondsPerDay);
-}
-
-size_t ClampLogicalIndex(double index, size_t last_index) {
-  const double capped_at_last =
-      std::min(static_cast<double>(last_index), index);
-  const double non_negative_index = std::max(0.0, capped_at_last);
-  return static_cast<size_t>(non_negative_index);
 }
 
 double NiceStep(double range, int target_count, double minimum) {
@@ -150,15 +144,10 @@ double TimeStep(double span, int target_count) {
 
 void RenderSnapshotBuilder::FindVisibleRange() {
   if (input_.config.logical_spacing) {
-    const size_t last_index = input_.candles.size() - 1;
-    const size_t lower_index =
-        ClampLogicalIndex(std::ceil(input_.visible_x_min), last_index);
-    // The iterator range is half-open, so the inclusive upper candle index
-    // advances by one after clamping.
-    const size_t upper_index =
-        ClampLogicalIndex(std::floor(input_.visible_x_max), last_index) + 1;
-    lower_ = input_.candles.begin() + static_cast<std::ptrdiff_t>(lower_index);
-    upper_ = input_.candles.begin() + static_cast<std::ptrdiff_t>(upper_index);
+    const auto window = VisibleLogicalWindow(
+        input_.visible_x_min, input_.visible_x_max, input_.candles.size());
+    lower_ = input_.candles.begin() + static_cast<std::ptrdiff_t>(window.first);
+    upper_ = input_.candles.begin() + static_cast<std::ptrdiff_t>(window.end);
   } else {
     lower_ = std::lower_bound(input_.candles.begin(), input_.candles.end(),
                               input_.visible_x_min,
@@ -250,6 +239,14 @@ void RenderSnapshotBuilder::CalculateYRange() {
     raw_max = std::nextafter(raw_max, std::numeric_limits<double>::infinity());
   }
 
+  const bool log = input_.config.logarithmic && raw_min > 0 &&
+                   std::log(raw_max) > std::log(raw_min);
+  if (log) {
+    raw_min = std::log(raw_min);
+    raw_max = std::log(raw_max);
+  }
+  snapshot_->plot.logarithmic = log;
+  snapshot_->panes.front().plot.logarithmic = log;
   const double raw_range = raw_max - raw_min;
   assert(HasValidScaleMargins(input_.config.y_scale_margin_top,
                               input_.config.y_scale_margin_bottom));
@@ -259,11 +256,24 @@ void RenderSnapshotBuilder::CalculateYRange() {
       raw_min - raw_range * input_.config.y_scale_margin_bottom / inner_scale;
   const double auto_y_max =
       raw_max + raw_range * input_.config.y_scale_margin_top / inner_scale;
-  const double y_center = auto_y_min + (auto_y_max - auto_y_min) / 2.0;
-  const double y_range = (auto_y_max - auto_y_min) * input_.y_range_multiplier;
+  const bool manual =
+      input_.manual_span > 0 && log == input_.config.logarithmic;
+  const double y_center = manual ? input_.manual_center
+                                 : auto_y_min + (auto_y_max - auto_y_min) / 2.0;
+  const double y_range =
+      (manual ? input_.manual_span : auto_y_max - auto_y_min) *
+      input_.y_range_multiplier;
   const double half_y_range = y_range / 2.0;
   y_min_ = y_center - half_y_range;
   y_max_ = y_center + half_y_range;
+  if (log) {
+    y_min_ = std::exp(std::clamp(y_min_, -700.0, 700.0));
+    y_max_ = std::exp(std::clamp(y_max_, -700.0, 700.0));
+    if (!(y_max_ > y_min_)) {
+      y_min_ = std::exp(raw_min);
+      y_max_ = std::exp(raw_max);
+    }
+  }
   snapshot_->visible_y_min = y_min_;
   snapshot_->visible_y_max = y_max_;
   pane_y_min_[kMainPaneIndex] = y_min_;
@@ -587,15 +597,21 @@ void RenderSnapshotBuilder::AddTicks() {
       kMinimumAxisTickCount,
       static_cast<int>(snapshot_->plot.Height() /
                        (kYAxisTickSpacing * input_.config.display_scale)));
-  const double y_step =
-      NiceStep(y_max_ - y_min_, y_target, input_.config.min_move);
-  const double first_y = std::ceil(y_min_ / y_step) * y_step;
+  const bool log = snapshot_->plot.logarithmic;
+  const double reference = input_.config.reference_price;
+  const double low = log ? std::log(y_min_) : y_min_;
+  const double high = log ? std::log(y_max_) : y_max_;
+  const double y_step = NiceStep(high - low, y_target,
+                                 log ? 0.000000000001 : input_.config.min_move);
+  const double first_y = std::ceil(low / y_step) * y_step;
   for (int i = 0; i < kMaxTickCount; ++i) {
     const double value = first_y + static_cast<double>(i) * y_step;
-    if (value > y_max_ + y_step * kTickBoundaryTolerance) {
+    if (value > high + y_step * kTickBoundaryTolerance) {
       break;
     }
-    snapshot_->pane_y_ticks.push_back(AxisTick{value, ProjectY(value)});
+    const double price = log ? std::exp(value) : value;
+    const double label = reference > 0 ? (price / reference - 1) * 100 : price;
+    snapshot_->pane_y_ticks.push_back(AxisTick{label, ProjectY(price)});
   }
   main_pane.y_tick_count =
       snapshot_->pane_y_ticks.size() - main_pane.y_tick_offset;

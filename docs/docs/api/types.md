@@ -4,31 +4,15 @@ description: 'TypeScript declarations for chart data, configuration and event pa
 
 # Types
 
-Use these TypeScript types when chart data and configuration live outside the JSX. For example, declaring a feed result as `OhlcCandle[]` helps catch missing fields, while `ChartPaneOptions[]` checks a reusable pane configuration.
-
-Public types below can be imported from `react-native-trading-charts`. Shared helper definitions are included to make the declarations readable. They describe the accepted shapes; the linked guides explain defaults, runtime validation and examples. Import `ViewProps` from React Native if you need to refer to the standard view props directly. Internal resolved configuration types are not required to use the library.
+Import public types from `react-native-trading-charts`. The declarations below expand native events into their JavaScript payloads. `ViewProps` comes from `react-native`. Types without `export` are local helpers.
 
 ```ts
-import type {
-  OhlcCandle,
-  ChartPaneOptions,
-  TradingChartsViewProps,
-} from 'react-native-trading-charts';
+import type { ChartMarker, OhlcCandle, TimeTarget } from 'react-native-trading-charts';
 ```
 
 ## Data & selection
 
-Use these shapes to describe the values you send and receive. The [data guide](/docs/data) covers history loading, timestamps and updates.
-
-Selection items share these identity fields:
-
-```ts
-type CrosshairSeriesIdentity = Readonly<{
-  seriesId: string;
-  paneId: string;
-  priceScaleId: string;
-}>;
-```
+[History and streaming](/docs/data) covers validation and update order.
 
 ### OhlcCandle {#ohlccandle}
 
@@ -39,8 +23,6 @@ export type OhlcCandle = {
   high: number;
   low: number;
   close: number;
-  /** Traded volume. Packed as 0 when omitted, so native code and
-   * getCandles() cannot distinguish "no volume" from "zero volume". */
   volume?: number;
 };
 ```
@@ -70,37 +52,34 @@ export type HistogramPoint = {
 export type ChartSeriesDataPoint = OhlcCandle | HistogramPoint;
 ```
 
-### PriceLineOptions {#pricelineoptions}
-
-```ts
-export type PriceLineOptions = Readonly<{
-  id: string;
-  price: number;
-  label: string;
-  color: string;
-}>;
-```
-
 ### CrosshairSeriesValue {#crosshairseriesvalue}
 
 ```ts
+type CrosshairSeriesIdentity = Readonly<{
+  seriesId: string;
+  paneId: string;
+  priceScaleId: string;
+}>;
+
 export type CrosshairSeriesValue =
-  | (CrosshairSeriesIdentity & Readonly<{
-      kind: 'kdj';
-      seriesType: 'kdj';
-      sourceType: 'ohlcvKdj';
-      k: number | null;
-      d: number | null;
-      j: number | null;
-    }>)
-  | (CrosshairSeriesIdentity & Readonly<{
-      kind: 'boll';
-      seriesType: 'boll';
-      sourceType: 'ohlcvBoll';
-      upper: number | null;
-      middle: number | null;
-      lower: number | null;
-    }>)
+  | (CrosshairSeriesIdentity &
+      Readonly<{
+        kind: 'kdj';
+        seriesType: 'kdj';
+        sourceType: 'ohlcvKdj';
+        k: number | null;
+        d: number | null;
+        j: number | null;
+      }>)
+  | (CrosshairSeriesIdentity &
+      Readonly<{
+        kind: 'boll';
+        seriesType: 'boll';
+        sourceType: 'ohlcvBoll';
+        upper: number | null;
+        middle: number | null;
+        lower: number | null;
+      }>)
   | (CrosshairSeriesIdentity &
       Readonly<{
         kind: 'ohlc';
@@ -112,7 +91,13 @@ export type CrosshairSeriesValue =
         kind: 'scalar';
         seriesType: 'line' | 'area' | 'baseline' | 'histogram' | 'sar';
         sourceType:
-          'data' | 'ohlcvVolume' | 'ohlcvRsi' | 'ohlcvWilliamsR' | 'ohlcvSma' | 'ohlcvEma' | 'ohlcvSar';
+          | 'data'
+          | 'ohlcvVolume'
+          | 'ohlcvWilliamsR'
+          | 'ohlcvRsi'
+          | 'ohlcvSma'
+          | 'ohlcvEma'
+          | 'ohlcvSar';
         value: number | null;
       }>)
   | (CrosshairSeriesIdentity &
@@ -126,20 +111,186 @@ export type CrosshairSeriesValue =
       }>);
 ```
 
-## Chart & series configuration
+## Time navigation
 
-These options describe the view and its series. For sources, pane IDs and runtime setup, see [Additional series](/docs/additional-series).
+See [time navigation](/docs/api/commands#navigation) for lookup rules and errors.
 
-The shared identity fields used by each additional-series variant are:
+### TimeRange {#timerange}
 
 ```ts
-type AdditionalSeriesBase = {
-  seriesId: string;
-  paneId: string;
-  priceScaleId: string;
+export type TimeRange = Readonly<{ from: number; to: number }>;
+```
+
+### TimeTarget {#timetarget}
+
+```ts
+export type TimeTarget = { timestamp: number } & (
+  | { snap?: 'exact'; maxDistanceMs?: never }
+  | { snap: 'nearest' | 'previous'; maxDistanceMs: number }
+);
+```
+
+### TimeResult {#timeresult}
+
+```ts
+export type TimeResult =
+  | { status: 'applied'; timestamp: number; clamped: boolean }
+  | { status: 'outsideData'; side: 'before' | 'after' }
+  | { status: 'empty' | 'gap' };
+```
+
+## Annotations
+
+Use [candle markers](/docs/candle-markers) for timestamped events and [price lines](/docs/price-markers) for horizontal levels.
+
+### ChartMarker {#chartmarker}
+
+```ts
+export type ChartMarker = Readonly<{
+  id: string;
+  timestamp: number;
+  eventTime?: number;
+  price?: number;
+  priority?: number;
+  position?: 'above' | 'below' | 'vertical';
+  label?: string;
+  color?: string;
+  borderColor?: string;
+  scale?: number;
+  stackDirection?: 'right' | 'up' | 'down';
+  stackSize?: number | null;
+  image?: string;
+}>;
+```
+
+### ChartDrawing {#chartdrawing}
+
+See [drawing tools](/docs/drawing-tools) for required endpoints and [useDrawingEditor](/docs/api/use-drawing-editor) for grouped IDs.
+
+```ts
+export type ChartAnchor = Readonly<{ timestamp: number; value: number }>;
+export type ChartDrawing = Readonly<{
+  id?: number;
+  locked?: boolean;
+  type: 'segment' | 'ray' | 'vertical' | 'zone' | 'ruler' | 'horizontal';
+  from: ChartAnchor;
+  to?: ChartAnchor;
+  color?: string;
+  width?: number;
+  opacity?: number;
+  handles?: boolean;
+}>;
+```
+
+### DrawingInteractionEvent {#drawinginteractionevent}
+
+```ts
+export type DrawingInteractionEvent = Readonly<{
+  id: number;
+  part: number;
+  time: number;
+  value: number;
+  dt: number;
+  dv: number;
+  factor: number;
+}>;
+```
+
+See [drawing edits](/docs/api/events#drawing-edits) for part codes, shared anchors and the price transform.
+
+### RangeStudies {#rangestudies}
+
+```ts
+export type RangeStudies = Readonly<{
+  anchoredVwap?: Readonly<{
+    from: number;
+    /** Omit to include future live bars. */
+    to?: number;
+    source?: 'hlc3' | 'hl2' | 'close';
+    color?: string;
+    width?: number;
+  }>;
+  volumeProfile?: Readonly<{
+    /** Omit to follow visible candles. */
+    range?: TimeRange;
+    bins?: number;
+    widthPercent?: number;
+    opacity?: number;
+    color?: string;
+    pocColor?: string;
+  }>;
+}>;
+```
+
+See [Anchored VWAP](/docs/anchored-vwap) and [Volume Profile](/docs/volume-profile).
+
+### PriceLineRule {#pricelinerule}
+
+```ts
+export type PriceLineRule = Readonly<{
+  id: string;
+  draggable?: boolean;
+  tickSize?: number;
+  style?: 'dashed' | 'solid' | 'dotted';
+}>;
+```
+
+### PriceLineInteractionEvent {#pricelineinteractionevent}
+
+```ts
+export type PriceLineInteractionEvent = Readonly<{
+  id: string;
+  price: number;
+  proposedPrice: number;
+  dragged: boolean;
+}>;
+```
+
+### PriceLineOptions {#pricelineoptions}
+
+```ts
+export type PriceLineOptions = Readonly<{
+  id: string;
+  price: number;
+  label: string;
+  color: string;
+}>;
+```
+
+### PriceMarkerLine {#pricemarkerline}
+
+```ts
+export type PriceMarkerLine = {
   visible?: boolean;
+  style?: 'solid' | 'dashed' | 'dotted';
+  width?: number;
+  opacity?: number;
+  color?: string;
 };
 ```
+
+### PriceMarkerPlacement {#pricemarkerplacement}
+
+```ts
+export type PriceMarkerPlacement = {
+  position?: 'axis' | 'left' | 'right';
+  inset?: number;
+};
+```
+
+### PriceMarkerTitle {#pricemarkertitle}
+
+```ts
+export type PriceMarkerTitle = {
+  visible?: boolean;
+  align?: 'left' | 'center' | 'right';
+  color?: string;
+};
+```
+
+## Chart & series configuration
+
+See [view props](/docs/api/view), [main series](/docs/series-types) and [additional series](/docs/additional-series).
 
 ### TradingChartsViewProps {#tradingchartsviewprops}
 
@@ -169,6 +320,17 @@ export type TradingChartsViewProps = ViewProps & {
   onPaneResize?: (event: PaneResizeEvent) => void;
   onPriceScaleChange?: (event: PriceScaleChangeEvent) => void;
   onYAxisPress?: (event: YAxisPressEvent) => void;
+  drawings?: readonly ChartDrawing[];
+  selectedDrawingId?: number;
+  onDrawingInteraction?: (event: DrawingInteractionEvent) => void;
+  rangeStudies?: RangeStudies;
+  priceLineRules?: readonly PriceLineRule[];
+  onPriceLineInteraction?: (event: PriceLineInteractionEvent) => void;
+  markers?: readonly ChartMarker[];
+  markerStackSize?: number | null;
+  allowMarkerOverlap?: boolean;
+  onMarkerPress?: (event: MarkerPressEvent) => void;
+  onPlotPress?: (event: PlotPressEvent) => void;
   onSelectedCandleChange?: (
     candle: OhlcCandle | null,
     seriesValues: ReadonlyArray<CrosshairSeriesValue>
@@ -213,6 +375,13 @@ export type ChartSeriesOptions =
 export type OhlcValueSource = 'open' | 'high' | 'low' | 'close';
 ```
 
+### BaselineBaseValue {#baselinebasevalue}
+
+```ts
+export type BaselineBaseValue =
+  { type: 'price'; value: number } | { type: 'percentage'; value: number };
+```
+
 ### ChartPaneOptions {#chartpaneoptions}
 
 ```ts
@@ -246,12 +415,20 @@ export type AdditionalChartSeriesOptions =
   | KdjSeriesOptions
   | MovingAverageSeriesOptions
   | MacdSeriesOptions
-  | BollSeriesOptions;
+  | BollSeriesOptions
+  | SarSeriesOptions;
 ```
 
 ### AdditionalOhlcSeriesOptions {#additionalohlcseriesoptions}
 
 ```ts
+type AdditionalSeriesBase = {
+  seriesId: string;
+  paneId: string;
+  priceScaleId: string;
+  visible?: boolean;
+};
+
 export type AdditionalOhlcSeriesOptions = AdditionalSeriesBase &
   (
     | { type: 'candlestick' | 'hollowCandlestick' | 'bar' }
@@ -281,6 +458,7 @@ export type AdditionalOhlcSeriesOptions = AdditionalSeriesBase &
 
 ```ts
 export type HistogramSeriesOptions = AdditionalSeriesBase & {
+  legendVisible?: boolean;
   type: 'histogram';
   source?: { type: 'ohlcvVolume'; seriesId: string } | { type: 'data' };
   appearance?: {
@@ -295,6 +473,7 @@ export type HistogramSeriesOptions = AdditionalSeriesBase & {
 
 ```ts
 export type MovingAverageSeriesOptions = AdditionalSeriesBase & {
+  legendVisible?: boolean;
   type: 'line';
   source: {
     type: 'ohlcvSma' | 'ohlcvEma';
@@ -311,6 +490,7 @@ export type MovingAverageSeriesOptions = AdditionalSeriesBase & {
 
 ```ts
 export type RsiSeriesOptions = AdditionalSeriesBase & {
+  legendVisible?: boolean;
   type: 'line';
   source: {
     type: 'ohlcvRsi';
@@ -323,30 +503,6 @@ export type RsiSeriesOptions = AdditionalSeriesBase & {
 };
 ```
 
-### WilliamsRSeriesOptions and KdjSeriesOptions
-
-Both oscillators require a dedicated pane and a data-backed OHLC source. See [Williams %R](/docs/williams-r) and [KDJ](/docs/kdj) for defaults and complete examples.
-
-```ts
-export type WilliamsRSeriesOptions = Omit<RsiSeriesOptions, 'source'> & {
-  source: { type: 'ohlcvWilliamsR'; seriesId: string; period?: number };
-};
-
-export type KdjSeriesAppearance = {
-  kLine?: ChartLineAppearance;
-  dLine?: ChartLineAppearance;
-  jLine?: ChartLineAppearance;
-};
-
-export type KdjSeriesOptions = AdditionalSeriesBase & {
-  type: 'kdj';
-  source: { type: 'ohlcvKdj'; seriesId: string; period?: number; m1?: number; m2?: number };
-  legendVisible?: boolean;
-  gapThresholdMs?: number;
-  appearance?: KdjSeriesAppearance;
-};
-```
-
 ### RsiLevels {#rsilevels}
 
 ```ts
@@ -356,17 +512,39 @@ export type RsiLevels = {
 };
 ```
 
-### BollSeriesOptions and BollSeriesAppearance {#bollseriesoptions}
+<a id="williamsrseriesoptions-and-kdjseriesoptions"></a>
+
+### WilliamsRSeriesOptions {#williamsrseriesoptions}
 
 ```ts
-export type BollSeriesAppearance = {
-  upperLine?: ChartLineAppearance;
-  middleLine?: ChartLineAppearance;
-  lowerLine?: ChartLineAppearance;
-  fill?: { enabled?: boolean; topColor?: string; bottomColor?: string };
+export type WilliamsRSeriesOptions = Omit<RsiSeriesOptions, 'source'> & {
+  source: { type: 'ohlcvWilliamsR'; seriesId: string; period?: number };
 };
+```
 
+### KdjSeriesOptions {#kdjseriesoptions}
+
+```ts
+export type KdjSeriesOptions = AdditionalSeriesBase & {
+  type: 'kdj';
+  source: {
+    type: 'ohlcvKdj';
+    seriesId: string;
+    period?: number;
+    m1?: number;
+    m2?: number;
+  };
+  legendVisible?: boolean;
+  gapThresholdMs?: number;
+  appearance?: KdjSeriesAppearance;
+};
+```
+
+### BollSeriesOptions {#bollseriesoptions}
+
+```ts
 export type BollSeriesOptions = AdditionalSeriesBase & {
+  legendVisible?: boolean;
   type: 'boll';
   source: {
     type: 'ohlcvBoll';
@@ -378,27 +556,11 @@ export type BollSeriesOptions = AdditionalSeriesBase & {
   gapThresholdMs?: number;
   appearance?: BollSeriesAppearance;
 };
-
-export type NormalizedBollSeriesOptions = Omit<
-  BollSeriesOptions,
-  'visible' | 'source'
-> & {
-  visible: boolean;
-  source: Required<BollSeriesOptions['source']>;
-};
 ```
 
-See [Bollinger Bands](/docs/bollinger-bands) for calculation and rendering defaults.
-
-### SarSeriesOptions and SarSeriesAppearance {#sarseriesoptions}
+### SarSeriesOptions {#sarseriesoptions}
 
 ```ts
-export type SarSeriesAppearance = {
-  upColor?: string;
-  downColor?: string;
-  reversalColor?: string;
-};
-
 export type SarSeriesOptions = AdditionalSeriesBase & {
   type: 'sar';
   source: {
@@ -411,12 +573,11 @@ export type SarSeriesOptions = AdditionalSeriesBase & {
 };
 ```
 
-See [Parabolic SAR](/docs/parabolic-sar) for calculation, validation and rendering defaults.
-
 ### MacdSeriesOptions {#macdseriesoptions}
 
 ```ts
 export type MacdSeriesOptions = AdditionalSeriesBase & {
+  legendVisible?: boolean;
   type: 'macd';
   source: {
     type: 'ohlcvMacd';
@@ -433,24 +594,55 @@ export type MacdSeriesOptions = AdditionalSeriesBase & {
 
 ### NormalizedAdditionalChartSeriesOptions {#normalizedadditionalchartseriesoptions}
 
-Describes the normalized shape used by `addSeries`: visibility and source defaults are filled in; appearance remains optional so native rendering can follow the current theme. Callers pass `AdditionalChartSeriesOptions`.
+Pass `AdditionalChartSeriesOptions` to `addSeries`. The library resolves defaults before sending the normalized options to native code.
 
 ```ts
+type NormalizedFixedOscillator<
+  T extends RsiSeriesOptions | WilliamsRSeriesOptions,
+> = Omit<T, 'source' | 'levels'> & {
+  source: Required<T['source']>;
+  visible: boolean;
+  legendVisible: boolean;
+  levels: Required<RsiLevels>;
+};
+
+type FixedOscillators =
+  | NormalizedFixedOscillator<RsiSeriesOptions>
+  | NormalizedFixedOscillator<WilliamsRSeriesOptions>;
+
+type NormalizedSarSeriesOptions = Omit<
+  SarSeriesOptions,
+  'visible' | 'source' | 'appearance'
+> & {
+  visible: boolean;
+  source: Required<SarSeriesOptions['source']>;
+  appearance: Required<SarSeriesAppearance>;
+};
+
+type NormalizedKdjSeriesOptions = Omit<KdjSeriesOptions, 'source'> & {
+  visible: boolean;
+  legendVisible: boolean;
+  source: Required<KdjSeriesOptions['source']>;
+};
+
+type NormalizedBollSeriesOptions = Omit<
+  BollSeriesOptions,
+  'visible' | 'source'
+> & {
+  visible: boolean;
+  legendVisible: boolean;
+  source: Required<BollSeriesOptions['source']>;
+};
+
 export type NormalizedAdditionalChartSeriesOptions =
-  | (KdjSeriesOptions & { visible: boolean; legendVisible: boolean; source: Required<KdjSeriesOptions['source']> })
-  | (WilliamsRSeriesOptions & { visible: boolean; legendVisible: boolean; source: Required<WilliamsRSeriesOptions['source']>; levels: Required<RsiLevels> })
+  | NormalizedSarSeriesOptions
+  | NormalizedKdjSeriesOptions
+  | NormalizedBollSeriesOptions
   | (AdditionalOhlcSeriesOptions & { visible: boolean })
-  | (Omit<RsiSeriesOptions, 'visible' | 'source' | 'levels'> & {
-      visible: boolean;
-      source: {
-        type: 'ohlcvRsi';
-        seriesId: string;
-        period: number;
-      };
-      levels: Required<RsiLevels>;
-    })
+  | FixedOscillators
   | (Omit<MovingAverageSeriesOptions, 'visible' | 'source'> & {
       visible: boolean;
+      legendVisible: boolean;
       source: {
         type: 'ohlcvSma' | 'ohlcvEma';
         seriesId: string;
@@ -460,6 +652,7 @@ export type NormalizedAdditionalChartSeriesOptions =
     })
   | (Omit<MacdSeriesOptions, 'visible' | 'source'> & {
       visible: boolean;
+      legendVisible: boolean;
       source: {
         type: 'ohlcvMacd';
         seriesId: string;
@@ -477,7 +670,7 @@ export type NormalizedAdditionalChartSeriesOptions =
 
 ## Time & aggregation
 
-These types describe intervals and market sessions. [Time & trade aggregation](/docs/time-aggregation) explains how they group raw trades into candles.
+See [trade aggregation](/docs/time-aggregation) for session boundaries and time zones.
 
 ### ResolutionUnit {#resolutionunit}
 
@@ -566,7 +759,7 @@ export type TradingWeekday =
 
 ## Theme & appearance
 
-Use these types for shared colors and styles on individual parts of the chart. See [Themes & appearance](/docs/styling) for the defaults and override rules.
+See [themes and appearance](/docs/styling) for defaults.
 
 ### ChartTheme {#charttheme}
 
@@ -586,17 +779,6 @@ export type ChartTheme = {
 ### ChartAppearance {#chartappearance}
 
 ```ts
-export type ChartPulseDotAppearance = {
-  enabled?: boolean;
-  color?: string;
-  /** Full pulses per second. Defaults to one cycle every 1.2 seconds. */
-  frequency?: number;
-  /** Radius of the solid dot in pt/dp. Defaults to 4. */
-  radius?: number;
-  /** Maximum halo radius in pt/dp. Defaults to 14. */
-  haloRadius?: number;
-};
-
 export type ChartAppearance = {
   backgroundColor?: string;
   grid?: {
@@ -615,7 +797,6 @@ export type ChartAppearance = {
   };
   line?: ChartLineAppearance & {
     pulseDot?: ChartPulseDotAppearance;
-    /** Round caps and joins for the main chart only. Defaults to true. */
     rounded?: boolean;
   };
   baseline?: ChartBaselineAppearance & {
@@ -624,7 +805,6 @@ export type ChartAppearance = {
   };
   area?: ChartAreaAppearance & {
     pulseDot?: ChartPulseDotAppearance;
-    /** Round outline caps and joins for the main chart only. Defaults to true. */
     rounded?: boolean;
   };
   xAxis?: { text?: ChartTextStyle };
@@ -635,14 +815,19 @@ export type ChartAppearance = {
     backgroundColor?: string;
   };
   currentPrice?: {
-    line?: {
+    title?: PriceMarkerTitle & { text?: string };
+    line?: PriceMarkerLine & {
       upColor?: string;
       downColor?: string;
     };
-    label?: ChartDirectionalBadgeStyle;
+    label?: ChartDirectionalBadgeStyle & PriceMarkerPlacement;
   };
   priceLines?: {
-    label?: {
+    pinToEdge?: boolean;
+    line?: PriceMarkerLine;
+    title?: PriceMarkerTitle;
+    label?: PriceMarkerPlacement & {
+      visible?: boolean;
       border?: Pick<ChartBorderStyle, 'radius'>;
     };
   };
@@ -695,6 +880,37 @@ export type ChartAreaAppearance = ChartLineAppearance & {
     topColor?: string;
     bottomColor?: string;
   };
+};
+```
+
+### ChartBaselineAppearance {#chartbaselineappearance}
+
+```ts
+export type ChartBaselineAppearance = {
+  width?: number;
+  style?: ChartLineStyle;
+  topLineColor?: string;
+  bottomLineColor?: string;
+  topFill?: { topColor?: string; bottomColor?: string };
+  bottomFill?: { topColor?: string; bottomColor?: string };
+  baseLine?: {
+    visible?: boolean;
+    color?: string;
+    width?: number;
+    style?: ChartLineStyle;
+  };
+};
+```
+
+### ChartPulseDotAppearance {#chartpulsedotappearance}
+
+```ts
+export type ChartPulseDotAppearance = {
+  enabled?: boolean;
+  color?: string;
+  frequency?: number;
+  radius?: number;
+  haloRadius?: number;
 };
 ```
 
@@ -757,6 +973,37 @@ export type RsiSeriesAppearance = ChartLineAppearance & {
 };
 ```
 
+### KdjSeriesAppearance {#kdjseriesappearance}
+
+```ts
+export type KdjSeriesAppearance = {
+  kLine?: ChartLineAppearance;
+  dLine?: ChartLineAppearance;
+  jLine?: ChartLineAppearance;
+};
+```
+
+### BollSeriesAppearance {#bollseriesappearance}
+
+```ts
+export type BollSeriesAppearance = {
+  upperLine?: ChartLineAppearance;
+  middleLine?: ChartLineAppearance;
+  lowerLine?: ChartLineAppearance;
+  fill?: { enabled?: boolean; topColor?: string; bottomColor?: string };
+};
+```
+
+### SarSeriesAppearance {#sarseriesappearance}
+
+```ts
+export type SarSeriesAppearance = {
+  upColor?: string;
+  downColor?: string;
+  reversalColor?: string;
+};
+```
+
 ### MacdSeriesAppearance {#macdseriesappearance}
 
 ```ts
@@ -782,12 +1029,13 @@ export type MacdHistogramAppearance = {
 
 ## Axes & formatting
 
-These options control scales and label text. [Axes & formatting](/docs/axes) shows how to set precision and date formats for each label role.
+See [axes and formatting](/docs/axes) for scale and label options.
 
 ### XAxisOptions {#xaxisoptions}
 
 ```ts
 export type XAxisOptions = {
+  rightPadding?: number;
   visible?: boolean;
   height?: number;
   locale?: string;
@@ -801,6 +1049,8 @@ export type XAxisOptions = {
 
 ```ts
 export type YAxisOptions = {
+  scaleMode?: 'linear' | 'log' | 'percentage';
+  referencePrice?: number;
   visible?: boolean;
   width?: number;
   defaultScale?: number;
@@ -928,12 +1178,13 @@ export type XAxisDateFormats = {
 
 ## Interaction & overlays
 
-These types configure gestures and the labels drawn over price data. See [Crosshair & tooltips](/docs/crosshair) for selection behavior.
+See [gestures](/docs/gestures), [crosshair selection](/docs/crosshair) and [price overlays](/docs/price-overlays).
 
 ### GestureOptions {#gestureoptions}
 
 ```ts
 export type GestureOptions = {
+  panY?: boolean;
   pan?: boolean;
   zoom?: boolean;
   yAxisScale?: boolean;
@@ -944,6 +1195,10 @@ export type GestureOptions = {
 
 ```ts
 export type CrosshairOptions = {
+  activation?: 'tap' | 'longPress' | 'both' | 'manual';
+  snap?: 'bar' | 'close' | 'ohlc' | 'free';
+  offsetY?: number;
+  haptics?: boolean;
   enabled?: boolean;
   showTooltip?: boolean;
   showTooltipHeader?: boolean;
@@ -1009,7 +1264,30 @@ export type PriceExtremesOptions = {
 
 ## Events
 
-Use these payloads in view callbacks. The [event reference](/docs/api/events) explains when each callback runs.
+See [events](/docs/api/events) for callback timing and coordinate units.
+
+### MarkerPressEvent {#markerpressevent}
+
+```ts
+export type MarkerPressEvent = Readonly<{
+  timestamp: number;
+  ids: readonly string[];
+}>;
+```
+
+### PlotPressEvent {#plotpressevent}
+
+```ts
+export type PlotPressEvent = Readonly<{
+  paneId: string;
+  priceScaleId: string;
+  x: number;
+  y: number;
+  value: number;
+  timestamp: number | null;
+  barTimestamp: number | null;
+}>;
+```
 
 ### VisibleRangeChangeEvent {#visiblerangechangeevent}
 
@@ -1069,13 +1347,12 @@ export type YAxisPressEvent = Readonly<{
 
 ## Trade batching
 
-The batcher accepts an interval and returns methods for managing queued trades. See [Trade batcher](/docs/api/trade-batcher) for validation and teardown.
+See [createTradeBatcher](/docs/api/trade-batcher) for timer and disposal behavior.
 
 ### TradeBatcherOptions {#tradebatcheroptions}
 
 ```ts
 export type TradeBatcherOptions = {
-  /** Flush interval in milliseconds. Defaults to 32. */
   intervalMs?: number;
 };
 ```
@@ -1084,40 +1361,8 @@ export type TradeBatcherOptions = {
 
 ```ts
 export type TradeBatcher = {
-  /**
-   * Queue one trade. Validates synchronously, so invalid or out-of-order
-   * input throws in the caller's stack instead of inside the flush timer.
-   */
   add(trade: TradeEvent): void;
-  /** Send everything queued so far. */
   flush(): void;
-  /** Permanently stop the batcher, drop queued trades, and cancel its timer. */
   dispose(): void;
-};
-```
-
-### BaselineBaseValue
-
-```ts
-export type BaselineBaseValue =
-  { type: 'price'; value: number } | { type: 'percentage'; value: number };
-```
-
-### ChartBaselineAppearance
-
-```ts
-export type ChartBaselineAppearance = {
-  width?: number;
-  style?: ChartLineStyle;
-  topLineColor?: string;
-  bottomLineColor?: string;
-  topFill?: { topColor?: string; bottomColor?: string };
-  bottomFill?: { topColor?: string; bottomColor?: string };
-  baseLine?: {
-    visible?: boolean;
-    color?: string;
-    width?: number;
-    style?: ChartLineStyle;
-  };
 };
 ```

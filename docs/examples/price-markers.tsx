@@ -38,23 +38,25 @@ export function Example() {
       <TradingChartsView
         style={{ height: 420 }}
         chartId={chartId}
-        appearance={{ priceLines: { label: { border: { radius: 6 } } } }}
-        onYAxisPress={({ price, paneId }) => {
-          if (paneId !== 'main') return;
-          TradingCharts.setPriceLine(chartId, {
-            id: 'selected-price',
-            price,
-            label: 'Selected price',
-            color: '#2CBFAE',
-          });
+        appearance={{
+          priceLines: {
+            pinToEdge: true,
+            line: { style: 'dotted', width: 2, opacity: 0.75 },
+            label: { position: 'left', inset: 12, border: { radius: 6 } },
+            title: { align: 'center' },
+          },
+          currentPrice: {
+            line: { visible: false },
+            label: { position: 'axis' },
+          },
         }}
       />
       <Button
-        title="Update target"
+        title="Move target above range"
         onPress={() =>
           TradingCharts.setPriceLine(chartId, {
             id: 'target',
-            price: 107,
+            price: 125,
             label: 'Updated target',
             color: '#F5A623',
           })
@@ -65,7 +67,7 @@ export function Example() {
         onPress={() => TradingCharts.removePriceLine(chartId, 'target')}
       />
       <Button
-        title="Clear markers"
+        title="Clear price lines"
         onPress={() => TradingCharts.clearPriceLines(chartId)}
       />
     </View>

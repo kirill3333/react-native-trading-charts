@@ -44,6 +44,7 @@ void ChartEngine::SetConfigLocked(ChartConfig normalized_config,
   // Compare against the normalized config: raw inputs that normalize to the
   // current values must not trigger a viewport reset.
   const bool viewport_defaults_changed =
+      config_.right_padding != normalized_config.right_padding ||
       config_.initial_visible_count !=
           normalized_config.initial_visible_count ||
       config_.resolution.unit != normalized_config.resolution.unit ||
@@ -53,6 +54,10 @@ void ChartEngine::SetConfigLocked(ChartConfig normalized_config,
           normalized_config.resolution.fixed_duration_ms ||
       config_.logical_spacing != normalized_config.logical_spacing;
   mutation.ContentChanged();
+  if (!normalized_config.pan_y ||
+      config_.logarithmic != normalized_config.logarithmic) {
+    manual_span_ = 0;
+  }
   calendar_offsets_ =
       CalendarOffsets(normalized_config.trade_aggregation.calendar);
   config_ = std::move(normalized_config);

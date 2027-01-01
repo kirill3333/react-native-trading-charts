@@ -7,6 +7,7 @@ import {
   jest,
 } from '@jest/globals';
 
+import { syntheticBook, defaultActivity } from '../synthetic/activity';
 import { SyntheticGenerator } from '../synthetic/generator';
 import {
   SyntheticFeed,
@@ -323,6 +324,13 @@ describe('synthetic feed', () => {
 describe('synthetic settings', () => {
   it('defaults to 1,000 candles and 10 events per second', () => {
     expect(DEFAULT_SYNTHETIC_SETTINGS).toEqual({
+      activity: {
+        eventsPerCandle: 1,
+        market: 'Spot',
+        avatars: false,
+        trades: false,
+        position: 'Off',
+      },
       candleCount: 1_000,
       minPrice: 90,
       maxPrice: 110,
@@ -333,6 +341,9 @@ describe('synthetic settings', () => {
   });
 
   it.each([
+    { activity: { ...defaultActivity, eventsPerCandle: 0 } },
+    { activity: { ...defaultActivity, eventsPerCandle: 25 } },
+    { activity: { ...defaultActivity, eventsPerCandle: 2.5 } },
     { candleCount: 0 },
     { candleCount: 100_001 },
     { candleCount: 1.5 },
@@ -366,5 +377,101 @@ describe('synthetic settings', () => {
       TypeError
     );
     expect(useSyntheticSettingsStore.getState().settings).toEqual(first);
+  });
+});
+
+describe('synthetic activity', () => {
+  it('preserves position and realized P&L across multiple fills per candle', () => {
+    const history = Array.from({ length: 48 }, (_, i) => ({
+      timestamp: i * 1000,
+      open: 100,
+      low: 99,
+      high: 150,
+      close: 100 + i,
+      volume: 10,
+    }));
+    const activity = {
+      ...defaultActivity,
+      market: 'Perps',
+      position: 'Long',
+      trades: true,
+    } as const;
+    const { fills, ...position } = syntheticBook(history, activity);
+    const book = syntheticBook(history, { ...activity, eventsPerCandle: 8 });
+    expect(book).toMatchObject(position);
+    expect(new Set(book.fills.map((fill) => fill.id)).size).toBe(
+      8 * fills.length
+    );
+    for (const original of fills) {
+      const parts = book.fills.filter(
+        (part) => part.timestamp === original.timestamp
+      );
+      expect(parts).toHaveLength(8);
+      expect(parts.reduce((sum, part) => sum + part.quantity, 0)).toBeCloseTo(
+        original.quantity
+      );
+      expect(parts.reduce((sum, part) => sum + part.realized, 0)).toBeCloseTo(
+        original.realized
+      );
+    }
+  });
+
+  it.each(['Short', 'Long'] as const)(
+    'seeds a %s position and completed trades at candle prices',
+    (position) => {
+      const { feed, charts, publish } = createSession({
+        candleCount: 1000,
+        activity: {
+          eventsPerCandle: 1,
+          market: 'Perps',
+          trades: true,
+          avatars: true,
+          position,
+        },
+      });
+      feed.setActive(true);
+      jest.advanceTimersByTime(0);
+      const { initialBook, barTimes } = publish.mock.calls.at(-1)![0];
+      const bars = charts.setHistory.mock.calls[0]![1];
+      expect(initialBook.fills).toHaveLength(5);
+      expect(initialBook.fills[0]?.side).toBe(position);
+      expect(Math.sign(initialBook.quantity)).toBe(
+        position === 'Short' ? -1 : 1
+      );
+      expect(initialBook.leverage).toBe(3);
+      for (const fill of initialBook.fills) {
+        expect(
+          bars.find((bar) => bar.timestamp === fill.timestamp)?.close
+        ).toBe(fill.price);
+        expect(barTimes).toContain(fill.timestamp);
+      }
+      jest.advanceTimersByTime(65_000);
+      const snapshot = publish.mock.calls.at(-1)![0];
+      expect(snapshot.initialBook).toBe(initialBook);
+      expect(snapshot.barTimes).toHaveLength(1065);
+      expect(snapshot.barTimes.slice(0, 1000)).toEqual(barTimes);
+      expect(barTimes).toHaveLength(1000);
+      expect(snapshot.barTimes.at(-1)).toBe(NOW + 65_000);
+      feed.dispose();
+    }
+  );
+
+  it('keeps Spot flat even when a Perps position was previously selected', () => {
+    const { feed, publish } = createSession({
+      candleCount: 1,
+      activity: {
+        eventsPerCandle: 1,
+        market: 'Spot',
+        trades: true,
+        avatars: false,
+        position: 'Long',
+      },
+    });
+    feed.setActive(true);
+    jest.advanceTimersByTime(0);
+    const { initialBook } = publish.mock.calls.at(-1)![0];
+    expect(initialBook.quantity).toBe(0);
+    expect(initialBook.fills.map((fill) => fill.side)).toEqual(['Sell', 'Buy']);
+    feed.dispose();
   });
 });

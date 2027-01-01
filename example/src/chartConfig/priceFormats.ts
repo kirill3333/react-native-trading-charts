@@ -6,6 +6,7 @@ import {
 import { type ChartSettings } from '../stores/chartSettingsStore';
 
 export type MarketChartFormat = {
+  referencePrice?: number;
   useSignificantPriceFormat: boolean;
   precision: number;
   minMove: number;

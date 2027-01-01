@@ -1,14 +1,16 @@
+import { useContext } from 'react';
 import { LineAppearanceFields } from '../LineAppearanceFields';
 import { useChartSettingsStore } from '../../../stores/chartSettingsStore';
 import { HexColorSetting } from '../HexColorSetting';
 import { NumberSetting } from '../NumberSetting';
 import { SettingSegments } from '../SettingSegments';
 import { LegendSetting } from '../LegendSetting';
-import { SettingsSection } from '../SettingsSection';
+import { SettingsSection, StudyEditorContext } from '../SettingsSection';
 import { SettingSwitch } from '../SettingSwitch';
 import { VALUE_SOURCE_OPTIONS } from './settingsOptions';
 
 export function BollSettingsSection() {
+  const editing = useContext(StudyEditorContext);
   const settings = useChartSettingsStore((state) => state.settings);
   const updateSettings = useChartSettingsStore((state) => state.updateSettings);
   return (
@@ -19,7 +21,7 @@ export function BollSettingsSection() {
         value={settings.bollEnabled}
         onValueChange={(bollEnabled) => updateSettings({ bollEnabled })}
       />
-      {settings.bollEnabled ? (
+      {editing || settings.bollEnabled ? (
         <>
           <LegendSetting indicator="boll" />
           <NumberSetting

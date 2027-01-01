@@ -1,178 +1,243 @@
+import { useMemo, useState } from 'react';
 import {
   type StaticScreenProps,
   useNavigation,
 } from '@react-navigation/native';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-
 import { createThemedStyles } from '../../createThemedStyles';
-import { useChartSettingsStore } from '../../stores/chartSettingsStore';
-import { type AppThemeColors } from '../../theme';
-import { useAppTheme } from '../../themeContext';
+import { useSyntheticSettingsDraft } from '../../hooks/useSyntheticSettingsDraft';
+import { chartControls } from '../../stores/chartControlsStore';
 import {
-  BollSettingsSection,
-  SarSettingsSection,
-  CrosshairSettingsSection,
-  EmaSettingsSection,
-  FormattingSettingsSection,
-  GesturesSettingsSection,
-  MacdSettingsSection,
-  PaneHeightsSettingsSection,
-  PriceOverlaysSettingsSection,
-  KdjSettingsSection,
-  WilliamsRSettingsSection,
-  RsiSettingsSection,
-  SeriesSettingsSection,
-  SmaSettingsSection,
-  ThemeSettingsSection,
-  VolumeSettingsSection,
-  XAxisSettingsSection,
-  YAxisSettingsSection,
-} from './sections';
+  chartSettings,
+  useChartSettingsStore,
+} from '../../stores/chartSettingsStore';
+import { AppThemeProvider, useAppTheme } from '../../themeContext';
+import {
+  SettingsGallery,
+  SettingsPreview,
+  SettingsEditor,
+  type SettingsItem,
+  feedItem,
+  rangeItems,
+} from './GeneralGallery';
+import { StudyGallery, studies, StudyEditor } from './StudyGallery';
+import { StudyPreview, type Study } from './StudyPreview';
 
 type SettingsRouteParams = {
   orientation: 'portrait_up' | 'landscape';
 };
 
-type SettingsScreenProps = StaticScreenProps<SettingsRouteParams>;
+const tabs = ['General', 'Indicators', 'Drawings', 'Data'] as const;
+type Tab = (typeof tabs)[number];
+type Detail = { item: SettingsItem } | { study: Study };
 
-export function SettingsScreen(_props: SettingsScreenProps) {
+export function SettingsScreen({
+  route,
+}: StaticScreenProps<SettingsRouteParams>) {
+  const navigation = useNavigation();
+  const session = useMemo(
+    () => ({
+      chart: chartSettings.begin(),
+      controls: chartControls.begin(),
+    }),
+    []
+  );
+  const cancel = () => navigation.goBack();
+  function apply() {
+    session.chart.apply();
+    session.controls.apply();
+    cancel();
+  }
   return (
     <SafeAreaProvider>
-      <SettingsContent />
+      <chartSettings.Context.Provider value={session.chart.draft}>
+        <chartControls.Context.Provider value={session.controls.draft}>
+          <DraftTheme {...route.params} cancel={cancel} apply={apply} />
+        </chartControls.Context.Provider>
+      </chartSettings.Context.Provider>
     </SafeAreaProvider>
   );
 }
 
-function SettingsContent() {
-  const navigation = useNavigation();
-  const resetSettings = useChartSettingsStore((state) => state.resetSettings);
-  const theme = useAppTheme();
-  const styles = THEMED_STYLES[theme.mode];
-
+type Props = SettingsRouteParams & { cancel: () => void; apply: () => void };
+function DraftTheme(props: Props) {
+  const mode = useChartSettingsStore((state) => state.settings.themeMode);
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <View style={styles.header}>
-        <View style={styles.headerSpacer} />
-        <Text style={styles.title}>Chart settings</Text>
+    <AppThemeProvider mode={mode}>
+      <SettingsContent {...props} />
+    </AppThemeProvider>
+  );
+}
+
+function detailTitle(detail: Detail | null) {
+  if (!detail) return 'Chart settings';
+  return 'item' in detail ? detail.item.title : studies[detail.study].title;
+}
+
+function SettingsContent({ orientation, cancel, apply }: Props) {
+  const [tab, setTab] = useState<Tab>('General');
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const feed = useSyntheticSettingsDraft(apply);
+  const landscape = orientation === 'landscape';
+  const s = styles[useAppTheme().mode];
+  const study = detail && 'study' in detail ? detail.study : null;
+  const item = detail && 'item' in detail ? detail.item : null;
+  const defaultDrawing = useChartSettingsStore(
+    (s) => s.settings.tools.defaultDrawing
+  );
+  function previewFocus() {
+    if (item) return item.id;
+    if (tab === 'Drawings') return defaultDrawing;
+    if (tab === 'Data') return 'markers';
+    return undefined;
+  }
+  function save() {
+    if (!feed.valid) {
+      setTab('Data');
+      setDetail({ item: feedItem });
+      return;
+    }
+    if (feed.changed) feed.apply();
+    else apply();
+  }
+  return (
+    <SafeAreaView style={s.screen}>
+      <View style={s.header}>
         <Pressable
-          accessibilityLabel="Close chart settings"
           accessibilityRole="button"
-          hitSlop={10}
-          onPress={() => navigation.goBack()}
-          style={({ pressed }) => [
-            styles.closeButton,
-            pressed && styles.pressed,
-          ]}
+          style={s.side}
+          onPress={detail ? () => setDetail(null) : cancel}
         >
-          <Text style={styles.closeText}>Close</Text>
+          <Text style={s.secondary}>{detail ? '‹ Back' : 'Cancel'}</Text>
+        </Pressable>
+        <Text numberOfLines={1} adjustsFontSizeToFit style={s.title}>
+          {detailTitle(detail)}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          style={[s.side, s.end]}
+          onPress={save}
+        >
+          <Text style={s.apply}>Apply</Text>
         </Pressable>
       </View>
-
-      <ScrollView
-        contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
-        <Text accessibilityRole="header" style={styles.groupTitle}>
-          Appearance and layout
-        </Text>
-        <ThemeSettingsSection />
-        <SeriesSettingsSection />
-        <PaneHeightsSettingsSection />
-
-        <Text accessibilityRole="header" style={styles.groupTitle}>
-          Indicators
-        </Text>
-        <VolumeSettingsSection />
-        <SmaSettingsSection />
-        <EmaSettingsSection />
-        <BollSettingsSection />
-        <SarSettingsSection />
-        <RsiSettingsSection />
-        <KdjSettingsSection />
-        <WilliamsRSettingsSection />
-        <MacdSettingsSection />
-
-        <Text accessibilityRole="header" style={styles.groupTitle}>
-          Axes and interaction
-        </Text>
-        <XAxisSettingsSection />
-        <YAxisSettingsSection />
-        <GesturesSettingsSection />
-        <PriceOverlaysSettingsSection />
-        <CrosshairSettingsSection />
-        <FormattingSettingsSection />
-
-        <Pressable
-          accessibilityLabel="Restore default chart settings"
-          accessibilityRole="button"
-          onPress={resetSettings}
-          style={({ pressed }) => [
-            styles.restoreButton,
-            pressed && styles.pressed,
-          ]}
+      {!detail && (
+        <View style={s.tabs} accessibilityRole="tablist">
+          {tabs.map((name) => (
+            <Pressable
+              key={name}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: tab === name }}
+              style={[s.tab, tab === name && s.active]}
+              onPress={() => setTab(name)}
+            >
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                style={tab === name ? s.apply : s.secondary}
+              >
+                {name}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+      {!feed.valid && (
+        <Text style={s.error}>Check the synthetic feed fields under Data.</Text>
+      )}
+      <View style={[s.body, landscape && s.split]}>
+        {(tab !== 'Indicators' || detail) && (
+          <View style={landscape ? s.widePreview : s.preview}>
+            {study ? (
+              <StudyPreview study={study} />
+            ) : (
+              <SettingsPreview
+                key={item?.id ?? tab}
+                focus={previewFocus()}
+                feed={feed}
+              />
+            )}
+          </View>
+        )}
+        <ScrollView
+          style={s.scroll}
+          key={study ?? item?.id ?? tab}
+          automaticallyAdjustKeyboardInsets
+          contentContainerStyle={s.content}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
         >
-          <Text style={styles.restoreText}>Restore defaults</Text>
-        </Pressable>
-      </ScrollView>
+          {study && <StudyEditor study={study} />}
+          {item && <SettingsEditor item={item} feed={feed} />}
+          {!detail && tab !== 'Indicators' && (
+            <SettingsGallery
+              tab={tab}
+              open={(value) => setDetail({ item: value })}
+            />
+          )}
+          {!detail && tab === 'Indicators' && (
+            <StudyGallery
+              open={(value) => {
+                if (value === 'profile' || value === 'vwap')
+                  setDetail({ item: rangeItems[value] });
+                else setDetail({ study: value });
+              }}
+            />
+          )}
+        </ScrollView>
+      </View>
     </SafeAreaView>
   );
 }
 
-function createStyles(colors: AppThemeColors) {
-  return StyleSheet.create({
-    safeArea: { backgroundColor: colors.background, flex: 1 },
+const styles = createThemedStyles((c) =>
+  StyleSheet.create({
+    screen: { flex: 1, backgroundColor: c.background },
     header: {
-      alignItems: 'center',
-      borderBottomColor: colors.borderSubtle,
-      borderBottomWidth: StyleSheet.hairlineWidth,
       flexDirection: 'row',
-      minHeight: 56,
-      paddingHorizontal: 14,
+      alignItems: 'center',
+      minHeight: 54,
+      paddingHorizontal: 18,
     },
-    headerSpacer: { width: 64 },
+    side: { minHeight: 44, width: 70, justifyContent: 'center' },
+    end: { alignItems: 'flex-end' },
     title: {
-      color: colors.text,
+      color: c.text,
+      fontSize: 18,
+      fontWeight: '700',
       flex: 1,
-      fontSize: 17,
-      fontWeight: '800',
       textAlign: 'center',
     },
-    closeButton: {
-      alignItems: 'flex-end',
+    secondary: { color: c.textSecondary, fontSize: 14, fontWeight: '600' },
+    apply: { color: c.text, fontSize: 14, fontWeight: '700' },
+    tabs: {
+      flexDirection: 'row',
+      backgroundColor: c.surface,
+      marginHorizontal: 14,
+      padding: 4,
+      borderRadius: 24,
+      marginBottom: 10,
+    },
+    tab: {
+      flex: 1,
+      minHeight: 36,
       justifyContent: 'center',
-      minHeight: 40,
-      width: 64,
-    },
-    closeText: { color: colors.accentText, fontSize: 14, fontWeight: '800' },
-    content: { paddingHorizontal: 14, paddingTop: 4, paddingBottom: 32 },
-    groupTitle: {
-      color: colors.textSecondary,
-      fontSize: 11,
-      fontWeight: '800',
-      letterSpacing: 0.8,
-      marginBottom: 8,
-      marginTop: 20,
-      paddingHorizontal: 14,
-      textTransform: 'uppercase',
-    },
-    restoreButton: {
       alignItems: 'center',
-      borderColor: colors.border,
-      borderRadius: 12,
-      borderWidth: StyleSheet.hairlineWidth,
-      justifyContent: 'center',
-      marginTop: 16,
-      minHeight: 46,
+      borderRadius: 20,
     },
-    restoreText: {
-      color: colors.accentText,
-      fontSize: 14,
-      fontWeight: '800',
+    active: { backgroundColor: c.control },
+    body: { flex: 1 },
+    split: { flexDirection: 'row' },
+    preview: { height: '31%', minHeight: 156, maxHeight: 252 },
+    widePreview: { width: '43%', justifyContent: 'center' },
+    scroll: { flex: 1 },
+    content: { paddingHorizontal: 14, paddingTop: 10, paddingBottom: 34 },
+    error: {
+      color: c.errorText,
+      fontSize: 13,
+      textAlign: 'center',
+      marginVertical: 6,
     },
-    pressed: { opacity: 0.7 },
-  });
-}
-
-const THEMED_STYLES = createThemedStyles(createStyles);
+  })
+);

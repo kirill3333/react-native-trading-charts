@@ -9,6 +9,80 @@ function parseGeneratedJson<T>(value: string): T {
 }
 
 describe('chart appearance and formatters', () => {
+  it('distinguishes a hairline from a width of one logical unit in JSON', () => {
+    const { appearance } = resolveChartConfig({
+      chartId: 'widths',
+      appearance: { priceLines: { line: { width: 1 } } },
+    });
+    const { currentPrice, priceLines } = jsonRoundTrip(appearance);
+    expect(currentPrice.line).not.toHaveProperty('width');
+    expect(priceLines.line.width).toBe(1);
+  });
+
+  it('keeps level badges, captions and strokes independent across JSON transport', () => {
+    const { appearance } = resolveChartConfig({
+      chartId: 'markers',
+      appearance: {
+        priceLines: {
+          pinToEdge: true,
+          label: { position: 'left', inset: 16, visible: false },
+          title: { align: 'center', color: '#112233' },
+          line: {
+            width: 2.5,
+            opacity: 0.5,
+            color: '#001122AA',
+            style: 'dotted',
+          },
+        },
+        currentPrice: {
+          line: { visible: false, color: '#FF9900' },
+          title: { text: '  Last  ', align: 'left' },
+        },
+      },
+    });
+    expect(jsonRoundTrip(appearance)).toMatchObject({
+      priceLines: {
+        pinToEdge: true,
+        label: { position: 'left', inset: 16, visible: false },
+        title: { align: 'center', color: '#112233', visible: true },
+        line: {
+          width: 2.5,
+          opacity: 0.5,
+          color: '#001122AA',
+          style: 'dotted',
+          visible: true,
+        },
+      },
+      currentPrice: {
+        line: { visible: false, upColor: '#FF9900', downColor: '#FF9900' },
+        label: { position: 'axis', inset: 8 },
+        title: { text: 'Last', align: 'left' },
+      },
+    });
+  });
+
+  it('validates marker dimensions, color and opacity before native transport', () => {
+    for (const line of [
+      { width: 0 },
+      { opacity: 1.1 },
+      { width: NaN },
+      { color: 'red' },
+    ]) {
+      expect(() =>
+        resolveChartConfig({
+          chartId: 'marker',
+          appearance: { priceLines: { line } },
+        })
+      ).toThrow('appearance.priceLines.line.');
+    }
+    expect(() =>
+      resolveChartConfig({
+        chartId: 'marker',
+        appearance: { currentPrice: { label: { inset: -1 } } },
+      })
+    ).toThrow('appearance.currentPrice.label.inset');
+  });
+
   it('resolves price and compact defaults', () => {
     const price = resolveChartConfig({ chartId: 'price' });
     expect(price.resolution).toEqual({ unit: 'minute', multiplier: 1 });
@@ -33,13 +107,19 @@ describe('chart appearance and formatters', () => {
     expect(price.yAxis.scaleMargins).toEqual({ top: 0.2, bottom: 0.1 });
     expect(price.yAxis.defaultScale).toBe(1);
     expect(price.gestures).toEqual({
+      panY: false,
       pan: true,
       zoom: true,
       yAxisScale: true,
     });
     expect(price.currentPrice.pinToEdge).toBe(true);
+    expect(price.appearance.priceLines.pinToEdge).toBe(false);
     expect(price.priceExtremes.visible).toBe(true);
     expect(price.crosshair).toEqual({
+      activation: 'both',
+      haptics: false,
+      offsetY: 0,
+      snap: 'bar',
       enabled: true,
       showTooltip: true,
       showTooltipHeader: true,
@@ -550,6 +630,15 @@ describe('chart appearance and formatters', () => {
       expect(resolved.appearance.line.rounded).toBe(rounded);
       expect(resolved.appearance.area.rounded).toBe(!rounded);
     }
+  });
+
+  it('inherits the main Y format for the crosshair unless overridden', () => {
+    const yAxis = { type: 'price', precision: 4, currencySymbol: '£' } as const;
+    const { formatters } = resolveChartConfig({
+      chartId: 'crosshair-inheritance',
+      formatters: { price: { yAxis } },
+    });
+    expect(formatters.price.crosshairPrice).toMatchObject(yAxis);
   });
 
   it('resolves independent native date and price formatters', () => {

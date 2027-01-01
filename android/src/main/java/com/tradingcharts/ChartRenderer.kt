@@ -13,6 +13,7 @@ import javax.microedition.khronos.opengles.GL10
 
 internal class ChartRenderer(
     private val resources: Resources? = null,
+    private val markerFallback: () -> Unit = {},
     private val canvasFallback: () -> Unit = {},
     private val onUnsupportedInstances: () -> Unit = {},
 ) : GLSurfaceView.Renderer {
@@ -28,6 +29,8 @@ internal class ChartRenderer(
   private var currentContent: ContentVertexBufferLease? = null
   private val programs = ChartDrawPrograms()
   private var text: ChartTextRenderer? = null
+  private var markerRenderer: ChartMarkerRenderer? = null
+  private var markerFailed = false
   private val contentSlot = VertexSlot()
   private val overlaySlot = VertexSlot()
   private var uploadedContentRevision = -1L
@@ -141,6 +144,7 @@ internal class ChartRenderer(
     if (!programs.supportsInstances) onUnsupportedInstances()
     if (text == null) text = resources?.let { ChartTextRenderer(it, canvasFallback) }
     text?.create()
+    markerRenderer = null
     val buffers = IntArray(2)
     GLES30.glGenBuffers(2, buffers, 0)
     // Surface (and its EGL context) may have been recreated: previous uploads
@@ -186,6 +190,7 @@ internal class ChartRenderer(
     if (!updateContent(frame, pending?.contentVertices)) return
     updateOverlay(frame)
     drawFrame(frame)
+    drawMarkers(frame)
     text?.draw(frame)
     diagnostics?.let { ChartRenderingDiagnostics.finishFrame(it, observation) }
   }
@@ -223,6 +228,19 @@ internal class ChartRenderer(
       return true
     } finally {
       unconsumed?.release()
+    }
+  }
+
+  private fun drawMarkers(frame: ChartSnapshot) {
+    val content = currentContent ?: return
+    if (content.markerCount == 0 || markerFailed || frame.needsCanvasLabels()) return
+    try {
+      val renderer = markerRenderer ?: ChartMarkerRenderer().also { markerRenderer = it }
+      renderer.draw(frame, content)
+    } catch (_: LabelFallback) {
+      Log.w(TAG, "Using Canvas for chart markers")
+      markerFailed = true
+      markerFallback()
     }
   }
 

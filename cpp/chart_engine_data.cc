@@ -30,6 +30,7 @@ UpdateStatus ChartEngine::SetHistory(const double* values, size_t value_count) {
 
   MutationScope mutation(*this);
   mutation.ContentChanged();
+  drawing_drag_.reset();
   snapshot_storage_ = {};
   candles_ = std::move(parsed.candles);
   RefreshDerivedDependentsLocked("main", 0, mutation);
@@ -286,11 +287,15 @@ void ChartEngine::ResetForReuse() {
   additional_series_.clear();
   price_lines_.clear();
   ClearLocked(mutation);
+  drawings_.reset();
+  studies_ = {};
+  marker_anchors_.reset();
   snapshot_.reset();
 }
 
 void ChartEngine::ClearLocked(MutationScope& mutation) {
   mutation.ContentChanged();
+  drawing_drag_.reset();
   snapshot_storage_ = {};
   candles_.clear();
   for (SeriesData& series : additional_series_) {
@@ -307,6 +312,7 @@ void ChartEngine::ClearLocked(MutationScope& mutation) {
   crosshair_touch_x_ = 0.0f;
   crosshair_touch_y_ = 0.0f;
   viewport_initialized_ = false;
+  manual_span_ = 0;
   y_range_multiplier_ = 1.0 / config_.default_y_scale;
   for (size_t index = 0; index < panes_.size(); ++index) {
     panes_[index].y_range_multiplier = index == 0 ? y_range_multiplier_ : 1.0;

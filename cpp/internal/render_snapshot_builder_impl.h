@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "cpp/chart_engine.h"
+#include "cpp/internal/pane_layout.h"
 #include "cpp/internal/render_snapshot_builder.h"
 #include "cpp/internal/series_geometry.h"
 #include "cpp/internal/triangle_geometry.h"
@@ -158,16 +159,12 @@ class RenderSnapshotBuilder {
   }
 
   float ProjectX(double value) const {
-    return snapshot_->plot.left +
-           static_cast<float>((value - input_.visible_x_min) /
-                              (input_.visible_x_max - input_.visible_x_min)) *
-               snapshot_->plot.Width();
+    return ProjectDomainX(snapshot_->plot, value, input_.visible_x_min,
+                          input_.visible_x_max);
   }
 
   float ProjectY(double value) const {
-    return snapshot_->plot.bottom -
-           static_cast<float>((value - y_min_) / (y_max_ - y_min_)) *
-               snapshot_->plot.Height();
+    return ProjectValueY(snapshot_->plot, value, y_min_, y_max_);
   }
 
   void AddExtremum(PriceExtremum& extremum, CandleIterator candle,
@@ -183,10 +180,8 @@ class RenderSnapshotBuilder {
   void AddSeriesGeometry();
   float ProjectPaneY(size_t pane_index, double value) const {
     const Rect& plot = snapshot_->panes[pane_index].plot;
-    return plot.bottom - static_cast<float>((value - pane_y_min_[pane_index]) /
-                                            (pane_y_max_[pane_index] -
-                                             pane_y_min_[pane_index])) *
-                             plot.Height();
+    return ProjectValueY(plot, value, pane_y_min_[pane_index],
+                         pane_y_max_[pane_index]);
   }
 
   void AddHistogramGeometry(size_t index, size_t pane_index);
@@ -250,6 +245,22 @@ class RenderSnapshotBuilder {
   void AddBollFills();
   void AddAdditionalSeriesGeometry();
   void AddPaneSeparators(RectWriter& rectangles);
+  void AddVolumeProfile(const VolumeProfile& profile, StudyCache& cache);
+  void AddAnchoredVwap(const AnchoredVwap& study, StudyCache& cache);
+  void AddDrawings();
+  double DrawingX(double time) const;
+  void BuildMarkers(RectWriter& foreground);
+  void BuildUniformBadges(size_t begin, size_t end,
+                          std::vector<MarkerPoint>& points) const;
+  bool PriceInRange(double price) const {
+    return price >= y_min_ && price <= y_max_;
+  }
+  float PriceLabelY(double price) const {
+    if (price > y_max_) {
+      return snapshot_->plot.top;
+    }
+    return price < y_min_ ? snapshot_->plot.bottom : ProjectY(price);
+  }
   void BuildPriceLines();
   void AddPriceLineGeometry(RectWriter& rectangles);
   void SetLineEndpoint();
@@ -271,6 +282,7 @@ class RenderSnapshotBuilder {
   CandleIterator maximum_candle_;
   double visible_minimum_value_ = 0.0;
   double visible_maximum_value_ = 0.0;
+  size_t visible_price_line_count_ = 0;
   double y_min_ = 0.0;
   double y_max_ = 1.0;
   std::vector<double> pane_y_min_;

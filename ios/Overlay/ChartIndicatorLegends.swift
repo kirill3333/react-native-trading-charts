@@ -51,14 +51,29 @@ extension ChartLabelLayout {
     var best = CGRect(origin: CGPoint(x: preferLeft ? left : right, y: top), size: size)
     var leastOverlap = CGFloat.infinity
     // At each pane boundary try the side opposite the crosshair first.
-    for row in -1..<legendBounds.count {
+    for row in -2..<legendBounds.count {
       if row >= 0 && legendBounds[row].isNull { continue }
-      let y = row < 0 ? top : max(top, min(legendBounds[row].maxY + 4, bottom - size.height))
+      let start = row == -2 ? top : (row == -1 ? bottom - size.height : legendBounds[row].maxY + 4)
+      let y = max(top, min(start, bottom - size.height))
       for x in [preferLeft ? left : right, preferLeft ? right : left] {
-        let candidate = CGRect(origin: CGPoint(x: x, y: y), size: size)
-        let overlap = legendBounds.reduce(CGFloat.zero) { area, bounds in
+        var candidate = CGRect(origin: CGPoint(x: x, y: y), size: size)
+        if candidate.intersects(inlineCursor) {
+          let beside = x == left ? inlineCursor.maxX + 4 : inlineCursor.minX - 4 - size.width
+          if (left...right).contains(beside) { candidate.origin.x = beside }
+        }
+        var overlap = legendBounds.reduce(CGFloat.zero) { area, bounds in
           let intersection = candidate.intersection(bounds)
           return area + intersection.width * intersection.height
+        }
+        for bounds in priceObstacles where bounds.minX < CGFloat(frame.plot.right) {
+          let intersection = candidate.intersection(bounds)
+          overlap += intersection.width * intersection.height
+        }
+        if candidate.minX < CGFloat(frame.crosshairX), candidate.maxX > CGFloat(frame.crosshairX) {
+          overlap += candidate.height * 8
+        }
+        if candidate.intersects(inlineCursor) {
+          overlap += size.width * size.height * CGFloat(legendBounds.count + priceObstacles.count + 2)
         }
         if overlap == 0 { return candidate }
         if overlap < leastOverlap { best = candidate; leastOverlap = overlap }

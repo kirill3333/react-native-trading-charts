@@ -84,6 +84,16 @@ final class ChartGlyphAtlasTests: XCTestCase {
     guard let device = MTLCreateSystemDefaultDevice() else { return }
     let texture = try color.publishedTexture(device: device)
     XCTAssertEqual(texture.pixelFormat, .rgba8Unorm)
+    XCTAssertLessThan(texture.height, color.side)
+    XCTAssertGreaterThanOrEqual(texture.height, Int(max(emoji.texels.maxY, number.texels.maxY)))
+    XCTAssertEqual(color.pendingTextureBytes, 0)
+    let (largeFont, largeDigit) = digit(48)
+    let large = try color.positionedGlyph(largeDigit, font: largeFont, position: .zero, baseline: 0)
+    let upload = color.pendingTextureBytes
+    let expanded = try color.publishedTexture(device: device)
+    XCTAssertFalse(expanded === texture)
+    XCTAssertGreaterThanOrEqual(expanded.height, Int(large.texels.maxY))
+    XCTAssertEqual(upload, expanded.width * expanded.height * 4)
     func pixels(_ rect: CGRect) -> [SIMD4<UInt8>] {
       let width = Int(rect.width), height = Int(rect.height)
       var data = [SIMD4<UInt8>](repeating: .zero, count: width * height)

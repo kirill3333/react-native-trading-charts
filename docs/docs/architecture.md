@@ -1,61 +1,78 @@
 ---
-description: 'Understand how React, the shared C++ engine and native renderers divide the work.'
+description: 'How chart commands, gestures and market data reach the C++ engine and the native renderers.'
 ---
 
 # Architecture & performance
 
-A live chart has to keep drawing and responding to touch while market data arrives. This library puts the candle store, calculations and gestures in native code. React configures the view and sends data; it does not redraw the candles on each tick.
-
-The shared C++ engine gives iOS and Android the same rules for aggregation, visible ranges and chart geometry. On iOS, Metal draws the chart and its text in a single render pass. Android uses OpenGL ES 3 for geometry and Canvas for text.
-
-When connecting a fast feed or investigating performance, start by separating data processing from drawing. The chart requests frames when data or interactions change its state, so an idle screen does not need a continuous render loop.
+Your app supplies the market data. Each chart has a C++ engine that stores candles, aggregates trades and tracks the viewport. Native gestures and drawing run without a React render.
 
 ```mermaid
 flowchart TD
-    accTitle: Chart architecture and rendering flow
-    accDescr: React sends configuration through Fabric and market data through TurboModule commands. Native adapters update the shared C++ engine, which publishes immutable snapshots consumed by the iOS or Android renderer.
+    accTitle: Chart data, events and rendering
+    accDescr: React exchanges props and events with the native view through Fabric. The TurboModule routes commands by chart ID and returns promise results. The view handles gestures and calls the shared C++ engine. Each platform formats labels and draws the engine's immutable snapshot.
 
-    react["React application"]
-    fabric["Fabric view"]
-    registry["TurboModule command registry<br/>Routes by chartId · bounded pending queue"]
-    adapters["Native adapters<br/>Swift on iOS · Kotlin on Android"]
-    engine["Shared C++ engine<br/>Candle store · aggregation · viewport<br/>Autoscale · ticks · geometry"]
-    snapshot["Immutable render snapshot<br/>Content geometry · crosshair geometry<br/>Axis labels and selection metadata"]
-    ios["iOS<br/>Metal + glyph atlas"]
-    android["Android<br/>OpenGL ES 3 + Canvas"]
+    app["React app"]
+    fabric["Fabric"]
+    module["TurboModule<br/>Routes by chartId"]
+    view["Native chart view<br/>Gestures and hit testing"]
+    engine["Shared C++ engine<br/>Series and viewport"]
+    frame["Immutable snapshot<br/>Draw batches and axis ticks<br/>Markers and selection"]
+    ios["iOS · Metal<br/>Core Text and glyph atlas"]
+    android["Android · OpenGL ES 3<br/>Glyph atlas or Canvas"]
 
-    react -->|Configuration| fabric
-    react -->|Market data and commands| registry
-    fabric --> adapters
-    registry --> adapters
-    adapters -->|Data, configuration and gestures| engine
-    engine -->|Snapshot requested for a frame| snapshot
-    snapshot --> ios
-    snapshot --> android
+    app -->|Props| fabric
+    fabric -->|Events| app
+    app -->|Commands| module
+    module -->|Promise results| app
+    fabric <--> view
+    module <--> view
+    view <--> engine
+    engine --> frame
+    frame --> ios
+    frame --> android
 ```
 
-The native registry finds the chart by `chartId`. If its view has not mounted,
-the registry holds writes in a bounded queue. A change to data or gesture state
-marks the current snapshot out of date and requests a frame. Multiple requests
-before the next screen refresh share that frame. An idle chart does not
-continuously render.
+## Commands and events
 
-Snapshots are immutable and cached. Large content geometry and small overlay
-geometry are tracked separately, so moving only the crosshair can reuse the
-existing chart vertices. GPU buffers grow to capacity and are reused instead
-of being recreated during steady-state interaction. For high-frequency feeds,
-`updateTrades` and `createTradeBatcher` reduce bridge calls and engine
-mutations.
+[TradingChartsView](/docs/api/view) sends configuration, [candle markers](/docs/candle-markers), [drawings](/docs/drawing-tools), range studies and price line rules through Fabric. [TradingCharts](/docs/api/commands) routes commands by `chartId`. Before mount, the native registry keeps a bounded queue of writes. For fast feeds, [createTradeBatcher](/docs/api/trade-batcher) sends one trade batch per interval.
 
-For the command, revision and snapshot rules, read
-[ChartEngine state and rendering protocol](https://github.com/kirill3333/react-native-trading-charts/blob/main/chart-engine-state-protocol.md).
+[Time navigation](/docs/api/commands#navigation) requires a mounted view. On a match, `scrollToTime` returns the candle timestamp and whether the engine clamped the viewport. The promise reports the [engine result](/docs/engine-protocol#navigation-results) and can resolve before the frame appears.
 
-On iOS, Swift talks to the shared engine through the private
-`TradingChartsCxx` Clang module. Snapshot handles retain the underlying C++
-`shared_ptr`, while vertex storage is exposed only through scoped Swift buffer
-closures. The renderer copies from those buffers before the closure returns;
-neither raw pointers nor C++ types cross the public Objective-C/Fabric API.
+The view sends [events](/docs/api/events) back through Fabric. Interactive price levels get the first chance to consume a tap. Axis reset, drawing selection, axis handlers and marker hits can also intercept it. See [tap priority by platform](/docs/api/events#tap-priority). A remaining plot tap can fire `onPlotPress` and toggle the crosshair.
 
-Core Text shapes labels on iOS. Metal draws their glyphs from a cached atlas,
-using separate buffers for static labels, selection details and the crosshair
-price. Moving the crosshair reuses the axes and other static labels.
+## Frame scheduling
+
+An idle chart requests no frames. The view combines pending updates into one request for the next display refresh. The engine reuses its [snapshot](/docs/engine-protocol#published-state) until `revision` changes.
+
+Moving only the crosshair leaves `content_revision` unchanged, so the renderer reuses plot buffers and marker positions. The endpoint pulse animates independently.
+
+## GPU rendering
+
+The engine supplies tick values and positions. Each platform formats the labels and caches glyphs and text layout. Both renderers expand [instance records](/docs/engine-protocol#geometry-and-draw-order) into GPU geometry in draw order. The engine supplies triangles for unsupported primitives.
+
+- **iOS** reads the retained snapshot through scoped Swift accessors. Metal draws the plot, crosshair, labels and marker badges in one pass. Separate [text buffers](/docs/engine-protocol#ios-labels) let the crosshair price change without rebuilding the axes.
+- **Android** copies changed geometry and draw commands through JNI into pooled buffers. The GL thread takes the latest frame and uploads only the changed span of [label records](/docs/engine-protocol#android-labels). Canvas draws labels and badges if GPU text fails or the labels must appear above the pulse.
+
+On iOS, charts on the same GPU share a Metal library. Pipeline states are
+cached per color format and compiled off the main thread. Configuration starts
+the likely main-series pipelines before the first frame. A chart waiting for
+a pipeline draws its latest snapshot when compilation finishes. The current
+price label reuses glyph positions for matching numeric patterns in the
+default tabular font. Custom fonts keep full text shaping.
+Each chart keeps its own command queue, buffers, text layout and glyph atlas.
+
+See the [engine protocol](/docs/engine-protocol) for [buffer ownership](/docs/engine-protocol#native-buffer-ownership) and [revision changes by command](/docs/engine-protocol#command-contract).
+
+## Performance tests
+
+On an iPhone 15 Pro running iOS 26.7.3, the example app measured these frame times and presentation rates in a Release build. Each value is the median of three runs with the metrics panel hidden. Each phase excluded 16 warmup frames and measured the next 240.
+
+| Interaction | Visible candles | Main CPU p95 (ms) | GPU p95 (ms) | Presented FPS |
+| --- | ---: | ---: | ---: | ---: |
+| Crosshair movement | 38 | 0.766 | 0.213 | 119.98 |
+| Vertical scaling | 38 | 0.795 | 0.225 | 119.98 |
+| Panning through 100,000 candles | 5,000 | 1.342 | 0.355 | 119.48 |
+
+A test driver applied the same movements directly to the engine on each display callback, bypassing touch recognition. The dense pan test moved 16 points back and forth with one badge per candle. Main CPU time covers work on the main thread between display callbacks. GPU time comes from Metal command timestamps.
+
+These results describe this device and workload. Other refresh rates, chart configurations and gesture workloads can produce different results.

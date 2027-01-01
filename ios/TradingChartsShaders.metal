@@ -1,33 +1,185 @@
 #include <metal_stdlib>
 using namespace metal;
-
-struct VertexOut {
-  float4 position [[position]];
-  float4 color;
-};
-
-struct Uniforms {
-  float2 viewportSize;
-};
-
+struct VertexOut { float4 position [[position]]; float4 color; };
+struct Uniforms { float2 viewportSize; };
 vertex VertexOut trading_charts_vertex(uint vertexId [[vertex_id]],
-                                       const device float *vertices [[buffer(0)]],
-                                       constant Uniforms &uniforms [[buffer(1)]]) {
+    const device float *vertices [[buffer(0)]],
+    constant Uniforms &uniforms [[buffer(1)]]) {
   uint offset = vertexId * 6;
   float2 point = float2(vertices[offset], vertices[offset + 1]);
   float2 safeSize = max(uniforms.viewportSize, float2(1.0));
   float2 normalized = point / safeSize;
   VertexOut out;
   out.position = float4(normalized.x * 2.0 - 1.0,
-                        1.0 - normalized.y * 2.0,
-                        0.0,
-                        1.0);
+      1.0 - normalized.y * 2.0, 0.0, 1.0);
   out.color = float4(vertices[offset + 2], vertices[offset + 3],
-                     vertices[offset + 4], vertices[offset + 5]);
+      vertices[offset + 4], vertices[offset + 5]);
+  return out;
+}
+fragment float4 trading_charts_fragment(VertexOut in [[stage_in]]) {
+  return in.color;
+}
+
+struct StrokeStyle { float4 first, second, clip, params; };
+struct StrokeOut {
+  float4 position [[position]];
+  float2 point;
+  float edge;
+};
+
+vertex StrokeOut trading_charts_stroke_vertex(
+    uint v [[vertex_id]], uint instanceId [[instance_id]],
+    const device float *data [[buffer(0)]],
+    constant Uniforms &uniforms [[buffer(1)]],
+    constant StrokeStyle &style [[buffer(2)]]) {
+  uint i = instanceId * 8;
+  float2 a = float2(data[i], data[i+1]);
+  float2 b = float2(data[i+2], data[i+3]);
+  float2 normal = float2(data[i+4], data[i+5]);
+  float width = style.params.x;
+  float outer = width + style.params.y;
+  StrokeOut out;
+  if (data[i+7] != 8.0) { // kStrokeSegmentTag
+    // Strip order: first ray, shared ray, center, last ray.
+    float2 ray = v == 0 ? b : (v == 1 ? normal : float2(data[i+6], data[i+7]));
+    out.edge = v == 2 ? 0.0 : outer;
+    out.point = a + ray * out.edge;
+  } else {
+    bool cap = data[i+6] != 0.0;
+    float side = (v & 1) ? -1.0 : 1.0;
+    out.point = (v < 2 ? a : b) + normal * (side * (cap ? width : outer));
+    out.edge = cap ? (v < 2 ? width : outer) : side * outer;
+  }
+  float2 uv = out.point / max(uniforms.viewportSize, float2(1.0));
+  out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
   return out;
 }
 
-fragment float4 trading_charts_fragment(VertexOut in [[stage_in]]) {
+fragment float4 trading_charts_stroke_fragment(StrokeOut in [[stage_in]],
+    constant StrokeStyle &style [[buffer(0)]]) {
+  float4 clip = style.clip;
+  if (any(in.point < clip.xy) || any(in.point >= clip.zw)) discard_fragment();
+  float4 p = style.params;
+  float4 color = style.first;
+  if (p.z == 1.0) {
+    float t = saturate((in.point.y - clip.y) / (clip.w - clip.y));
+    color = mix(color, style.second, t);
+  } else if (p.z == 2.0 && in.point.y >= p.w) {
+    color = style.second;
+  }
+  float distance = abs(in.edge) - p.x;
+  if (p.y > 0.0) color.a *= saturate(1.0 - distance / p.y);
+  return color;
+}
+
+struct CandleOut {
+  float4 position [[position]];
+  float2 point;
+  float4 body [[flat]];
+  float4 shape [[flat]];
+  float4 color [[flat]];
+};
+
+vertex CandleOut trading_charts_sdf_candle_vertex(
+    uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+    const device float *data [[buffer(0)]],
+    constant Uniforms &uniforms [[buffer(1)]],
+    constant StrokeStyle &style [[buffer(2)]]) {
+  uint i = instanceId * 12;
+  float openY = data[i+5], closeY = data[i+7];
+  CandleOut out;
+  out.body = float4(data[i+4], min(openY,closeY), data[i+6], max(openY,closeY));
+  out.color = openY >= closeY ? style.first : style.second;
+  bool wick = vertexId < 6;
+  float4 bounds = wick ? float4(data[i], data[i+1], data[i+2], data[i+3]) : out.body;
+  if (!wick) bounds.w = min(bounds.w, style.clip.w);
+  out.shape = float4(data[i+8], data[i+9], data[i+10], wick ? data[i+11] : -1.0);
+  uint v = vertexId % 6;
+  out.point = float2((v == 1 || v == 2 || v == 4) ? bounds.z : bounds.x,
+                     (v == 2 || v >= 4) ? bounds.w : bounds.y);
+  float2 uv = out.point / max(uniforms.viewportSize, float2(1.0));
+  out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+  return out;
+}
+
+// Signed distances to the axis edges and the chords of one corner.
+// Fold the quadrant at 45 degrees so at most two chord normals remain.
+float candleDistance(float2 p, float2 extent, float radius, float segments) {
+  float2 d = abs(p) - extent;
+  float edge = max(d.x, d.y);
+  if (radius <= 0.0) return edge;
+  float2 q = float2(edge, min(d.x,d.y)) + radius;
+  if (segments == 1.0) return max(edge, (q.x + q.y - radius) * 0.70710678);
+  if (segments == 2.0) return max(edge, dot(q,float2(0.92387953,0.38268343)) - radius*0.92387953);
+  if (segments == 3.0) {
+    float chord = max(dot(q,float2(0.96592583,0.25881905)), (q.x+q.y)*0.70710678);
+    return max(edge, chord - radius*0.96592583);
+  }
+  float chord = max(dot(q,float2(0.98078528,0.19509032)), dot(q,float2(0.83146961,0.55557023)));
+  return max(edge, chord - radius*0.98078528);
+}
+
+fragment float4 trading_charts_sdf_candle_fragment(CandleOut in [[stage_in]]) {
+  if (in.shape.w >= 0.0) {
+    if (in.shape.w > 0.0 && in.point.y >= in.body.y && in.point.y < in.body.w) discard_fragment();
+    return in.color;
+  }
+  float2 extent = (in.body.zw - in.body.xy) * 0.5;
+  float2 p = in.point - (in.body.zw + in.body.xy) * 0.5;
+  float r = in.shape.x, n = in.shape.y, inset = in.shape.z;
+  if (candleDistance(p, extent, r, n) > 0.0) discard_fragment();
+  if (inset > 0.0 && candleDistance(p, extent-inset, r-inset, n) < 0.0) discard_fragment();
+  return in.color;
+}
+
+vertex VertexOut trading_charts_candle_vertex(
+    uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+    const device float *data [[buffer(0)]],
+    constant Uniforms &uniforms [[buffer(1)]],
+    constant float4 &up [[buffer(2)]],
+    constant float4 &down [[buffer(3)]]) {
+  // Match AppendQuad's TL, TR, BR, TL, BR, BL order for both rectangles.
+  uint i = instanceId * 8;
+  float openY = data[i + 5], closeY = data[i + 7];
+  float4 bounds = vertexId < 6
+      ? float4(data[i], data[i+1], data[i+2], data[i+3])
+      : float4(data[i+4], min(openY, closeY), data[i+6], max(openY, closeY));
+  uint v = vertexId % 6;
+  float2 point = float2((v == 1 || v == 2 || v == 4) ? bounds.z : bounds.x,
+                        (v == 2 || v >= 4) ? bounds.w : bounds.y);
+  float2 uv = point / max(uniforms.viewportSize, float2(1.0));
+  VertexOut out;
+  out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+  out.color = openY >= closeY ? up : down;
+  return out;
+}
+
+fragment float4 trading_charts_candle_fragment(VertexOut in [[stage_in]]) {
+  return in.color;
+}
+
+vertex VertexOut trading_charts_fill_vertex(
+    uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+    const device float *spans [[buffer(0)]],
+    constant Uniforms &uniforms [[buffer(1)]],
+    constant float4 *style [[buffer(2)]]) {
+  // Curve-right, edge-right, curve-left, edge-left keeps the CPU diagonal.
+  uint i = instanceId * 6 + (vertexId < 2 ? 3 : 0);
+  bool edge = (vertexId & 1) != 0;
+  float y = spans[i + (edge ? 2 : 1)];
+  float2 uv = float2(spans[i], y) / max(uniforms.viewportSize, float2(1.0));
+  VertexOut out;
+  out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+  float4 ramp = style[2];
+  if (ramp.z != 0) {
+    out.color = edge ? style[1] : style[0];
+  } else {
+    float t = ramp.y > ramp.x ? (y - ramp.x) / (ramp.y - ramp.x) : 0.0;
+    out.color = style[0] + (style[1] - style[0]) * t;
+  }
+  return out;
+}
+fragment float4 trading_charts_fill_fragment(VertexOut in [[stage_in]]) {
   return in.color;
 }
 
@@ -53,6 +205,58 @@ vertex VertexOut trading_charts_crosshair_vertex(
 
 fragment float4 trading_charts_crosshair_fragment(VertexOut in [[stage_in]]) {
   return in.color;
+}
+
+vertex VertexOut trading_charts_rect_vertex(
+    uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+    const device float *bars [[buffer(0)]],
+    constant Uniforms &uniforms [[buffer(1)]],
+    constant float4 *palette [[buffer(2)]]) {
+  uint i = instanceId * 5;
+  // TR, BR, TL, BL preserves the triangle list's TL-BR diagonal.
+  float2 point = float2(bars[i + (vertexId < 2 ? 2 : 0)],
+                        bars[i + ((vertexId & 1) ? 3 : 1)]);
+  float2 uv = point / max(uniforms.viewportSize, float2(1.0));
+  VertexOut out;
+  out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+  out.color = palette[uint(bars[i + 4])];
+  return out;
+}
+fragment float4 trading_charts_rect_fragment(VertexOut in [[stage_in]]) {
+  return in.color;
+}
+
+struct RingVertex {
+  float4 position [[position]];
+  float2 local;
+  float3 ring [[flat]];
+  float4 color [[flat]];
+};
+
+vertex RingVertex trading_charts_ring_vertex(
+    uint vertexId [[vertex_id]], uint instanceId [[instance_id]],
+    const device float *markers [[buffer(0)]],
+    constant Uniforms &uniforms [[buffer(1)]],
+    constant float4 &clip [[buffer(2)]],
+    constant float4 &ring [[buffer(3)]]) {
+  constexpr float2 corners[] = {{-1,-1}, {1,-1}, {-1,1}, {1,1}};
+  uint i = instanceId * 6;
+  float2 center = float2(markers[i], markers[i + 1]);
+  float2 point = clamp(center + corners[vertexId] * (ring.y + ring.z), clip.xy, clip.zw);
+  float2 uv = point / uniforms.viewportSize;
+  RingVertex out;
+  out.position = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+  out.local = point - center;
+  out.ring = ring.xyz;
+  out.color = float4(markers[i + 2], markers[i + 3], markers[i + 4], markers[i + 5]);
+  return out;
+}
+
+fragment float4 trading_charts_ring_fragment(RingVertex in [[stage_in]]) {
+  float radius = length(in.local);
+  float distance = max(in.ring.x - radius, radius - in.ring.y);
+  float coverage = saturate(1.0 - distance / in.ring.z);
+  return float4(in.color.rgb, in.color.a * coverage);
 }
 
 struct TextInstance {

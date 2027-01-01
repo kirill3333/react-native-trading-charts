@@ -1,3 +1,5 @@
 *.pbxproj -text
+ios/Shaders/*.metallib binary linguist-generated=true
+ios/Rendering/TradingChartsCompiledShaders.swift linguist-generated=true
 # specific for windows script files
 *.bat text eol=crlf

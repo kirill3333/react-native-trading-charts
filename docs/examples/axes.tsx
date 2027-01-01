@@ -47,6 +47,7 @@ export function Example() {
           crosshairTimeBadge: { pattern: 'd MMM HH:mm', timeZone: 'UTC' },
         },
         price: {
+          crosshairPrice: { type: 'price', precision: 3, currencySymbol: '$' },
           tooltip: { type: 'price', precision: 4, currencySymbol: '$' },
         },
       }}

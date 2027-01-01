@@ -314,7 +314,7 @@ describe('panes and viewport', () => {
         chartId: 'independent-y-scale',
         gestures: { zoom: false, yAxisScale: true },
       }).gestures
-    ).toEqual({ pan: true, zoom: false, yAxisScale: true });
+    ).toEqual({ pan: true, panY: false, zoom: false, yAxisScale: true });
     expect(() =>
       resolveChartConfig({
         chartId: 'small-y-scale',

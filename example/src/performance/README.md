@@ -2,16 +2,15 @@
 
 This module belongs to the example app. It is not exported by the chart package.
 The shared Performance panel is available on both market and synthetic charts
-through Chart navigation. It is hidden by default on market charts and shown by
-default on synthetic charts. It subscribes at one-second intervals only while
-visible, focused, and active. Unsubscribing stops native work when the last subscriber leaves.
+under **Chart settings → General → Performance**. It starts hidden, shows CPU
+usage and FPS, and subscribes at one-second intervals only while visible, focused
+and active. Unsubscribing stops native work when the last subscriber leaves.
 
 ## Metal timing and writes on iPhone
 
-Open the synthetic chart in a Release build on a physical iPhone. Its Performance
-panel subscribes automatically. On a market chart enable Performance in the chart
-controls. The extra rows use the optional `sample.metal` object. It is unavailable
-on Android, in Simulator, and while the chart is disconnected.
+In a Release build on a physical iPhone, tap **＋** on the performance panel to expand Metal timings and buffer writes. Subscribers can inspect the optional
+`sample.metal` object separately. It is unavailable on Android, in Simulator
+and while the chart is disconnected.
 
 - GPU ms shows nearest-rank p50, p95 and p99 of `gpuEndTime - gpuStartTime` in
   milliseconds for successfully completed chart command buffers. This includes
@@ -117,3 +116,61 @@ OpenGL remains `RENDERMODE_WHEN_DIRTY`; observing it never requests draws.
 
 Rebuild the native example after Codegen contract changes. Android displays three
 CPU metrics and two FPS metrics; iOS retains its four existing metrics.
+
+## Metal startup benchmark
+
+Install the Release example on an unlocked iPhone. The following commands
+restart the example five times each. Use a fresh directory for each series.
+
+```sh
+bash tools/metal/benchmark.sh "$UDID" "$BUNDLE_ID" build/metal/lazy
+CHART_METAL_EAGER=1 bash tools/metal/benchmark.sh "$UDID" "$BUNDLE_ID" build/metal/eager-all
+python3 tools/metal/report.py build/metal/lazy build/metal/eager-all
+```
+
+The launch variable `CHART_METAL_BENCHMARK` enables a native test screen.
+[ChartMetalBenchmark.swift](../../ios/TradingChartsExample/Performance/ChartMetalBenchmark.swift)
+belongs to the example app target and is excluded from the npm package.
+The example enables pod diagnostics for physical devices only.
+Launch the app normally to return to React Native. Each process
+creates a 390 × 320 pt chart with 1,000 deterministic candles and an initial
+visible count of 96. It measures one initial and ten repeated mounts, then
+appends one candle per confirmed presentation for 120 updates. For the first ten
+mounts a missing presentation timestamp after 500 ms is stored as zero and
+excluded from latency statistics. The last mount and all stream updates
+require a valid presentation timestamp. The script checks each run's
+unique identifier before accepting the report from the app's Documents folder.
+
+- `initMs` measures synchronous host construction. `presentMs` runs from
+  construction through configuration, data, layout and first presentation.
+- `shaderSource`, `libraryMs` and `pipelines` identify the library path, load
+  duration and number of created pipeline states. `pipelineMs` sums durations
+  that may overlap on different threads.
+- `intervalMs` measures presentation pacing. The feedback loop waits for the
+  previous presentation, so its frequency does not measure maximum FPS.
+- `gpuMs` measures GPU execution of completed commands for the final chart.
+  `cpuMs` measures process CPU during the stream. Divide by elapsed time to
+  compare CPU cost per second. `thermal` records the final system thermal state.
+
+Keep hardware, OS, build, data and thermal conditions comparable. Driver caches
+can persist across process launches. Measure a fresh installation separately.
+This workload excludes JavaScript, the network, gestures and the metrics panel.
+
+### Attaching Time Profiler
+
+Use the same Release binary with the example-only `CHART_METAL_PROFILE` flag.
+The command below restarts the example and attaches Instruments. Use a new
+trace path for each recording.
+
+```sh
+xcrun devicectl device process launch --device "$UDID" --terminate-existing \
+  --environment-variables '{"CHART_METAL_BENCHMARK":"profile-01","CHART_METAL_PROFILE":"1"}' "$BUNDLE_ID"
+xcrun xctrace record --device "$UDID" --template 'Time Profiler' \
+  --time-limit 40s --output profile-01.trace --attach TradingChartsExample
+```
+
+This mode waits 12 seconds before the first mount and sends 600 updates.
+Inspect mount and steady streaming stacks separately. Confirm the run ID in
+`Documents/ChartBenchmark.json` matches the launch before using the report.
+Dismiss unrelated system dialogs before starting. Record timing comparisons
+without Instruments using the standard 120-update scenario above.

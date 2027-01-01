@@ -1,10 +1,12 @@
+import { useContext } from 'react';
 import { useChartSettingsStore } from '../../../stores/chartSettingsStore';
 import { HexColorSetting } from '../HexColorSetting';
 import { NumberSetting } from '../NumberSetting';
-import { SettingsSection } from '../SettingsSection';
+import { SettingsSection, StudyEditorContext } from '../SettingsSection';
 import { SettingSwitch } from '../SettingSwitch';
 
 export function SarSettingsSection() {
+  const editing = useContext(StudyEditorContext);
   const settings = useChartSettingsStore((state) => state.settings);
   const updateSettings = useChartSettingsStore((state) => state.updateSettings);
   return (
@@ -15,7 +17,7 @@ export function SarSettingsSection() {
         value={settings.sarEnabled}
         onValueChange={(sarEnabled) => updateSettings({ sarEnabled })}
       />
-      {settings.sarEnabled ? (
+      {editing || settings.sarEnabled ? (
         <>
           <NumberSetting
             label="SAR step"

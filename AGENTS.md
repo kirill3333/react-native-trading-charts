@@ -54,9 +54,10 @@ for record layouts, uniforms and fallback behavior.
   private C++ module; owns command packing and scoped snapshot access.
 - `ios/Host/`: Swift composition root, one-shot frame scheduler, gestures,
   momentum, lifecycle, and event deduplication.
-- `ios/Rendering/ChartMetalRenderer.swift`: Metal pipelines, draw batches,
-  buffer leases and submission. Shader sources live in the renderer's
-  `fallbackShader` and `ios/TradingChartsShaders.metal`.
+- `ios/Rendering/ChartMetalRenderer.swift`: draw batches, buffer leases and
+  submission. `ChartMetalPipelines.swift` shares the library and pipeline states.
+  `ios/TradingChartsShaders.metal` is the single source for device, simulator
+  and embedded fallback shaders.
 - `ios/Rendering/ChartTextRenderer.swift` and `ChartGlyphAtlas.swift` draw
   chart text and badge backgrounds in the chart's Metal render pass.
 - `ios/Overlay/` contains formatting, label layout, style caches, price line
@@ -191,8 +192,8 @@ for record layouts, uniforms and fallback behavior.
   keep the viewport in points. Recheck layout on drawable resize.
 - Encode content, crosshair and text in one command buffer and render pass.
   Read batches by value from the retained snapshot. Pass the instanced
-  crosshair via encoder bytes. Keep duplicate shader entry points in the
-  default library and embedded source in sync.
+  crosshair via encoder bytes. Regenerate the Metal resources and Swift fallback with
+  `yarn generate:metal` after shader edits and verify it with `yarn check:metal`.
 - `ChartMetalRenderer` keeps independent three-slot pools of grow-only shared
   content and fallback overlay buffers and permits at most three in-flight
   commands. Multiple GPU readers can share a slot with the requested revision.

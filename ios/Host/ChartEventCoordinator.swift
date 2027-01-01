@@ -5,6 +5,16 @@ import Foundation
 
 @objc public protocol ChartHostViewDelegate: AnyObject {
   func chartHostView(
+    _ host: ChartHostView, drawingId: Int32, part: Int32, time: Double, value: Double,
+    deltaTime: Double, deltaValue: Double, factor: Double
+  )
+  func chartHostView(_ host: ChartHostView, levelId: String, price: Double, proposedPrice: Double, dragged: Bool)
+  func chartHostView(_ host: ChartHostView, markerTime: Double, idsJson: String)
+  func chartHostView(
+    _ host: ChartHostView, plotPressX x: Double, y: Double, value: Double,
+    timestamp: Double, barTimestamp: Double, paneId: String, priceScaleId: String
+  )
+  func chartHostView(
     _ host: ChartHostView,
     visibleXMin: Double,
     visibleXMax: Double,
@@ -54,22 +64,52 @@ import Foundation
 final class ChartEventCoordinator {
   private var lastVisibleRange: (Int, Int, Int)?
   private var lastSelection: NativeCandle?
-  private var lastSelectionActive = false
   private var lastSelectionContentRevision: UInt64?
   private var lastSeriesValuesJson = "[]"
+  // Defaults preserve events for an older JS bundle without subscription flags.
+  var suppressSelection = false {
+    didSet { if suppressSelection { resetSelection() } }
+  }
+  var suppressPriceScale = false
   var pendingHorizontalScale = false
   var priceScaleChanges = ChartPriceScaleChanges()
   var pendingPaneResize: (separator: Int, finished: Bool)?
 
-  func reset() {
+  func clearData() {
+    // Keep the last reported selection until the next frame can emit its dismissal.
     lastVisibleRange = nil
-    lastSelection = nil
-    lastSelectionActive = false
-    lastSelectionContentRevision = nil
-    lastSeriesValuesJson = "[]"
     pendingHorizontalScale = false
     priceScaleChanges.clear()
     pendingPaneResize = nil
+  }
+
+  func reset() {
+    clearData()
+    resetSelection()
+  }
+
+  private func resetSelection() {
+    lastSelection = nil
+    lastSelectionContentRevision = nil
+    lastSeriesValuesJson = "[]"
+  }
+
+  func takeSelectionChange(_ frame: ChartRenderFrame) -> (candle: NativeCandle?, seriesValuesJson: String)? {
+    guard !suppressSelection else { return nil }
+    guard frame.crosshairVisible else {
+      guard lastSelection != nil else { return nil }
+      resetSelection()
+      return (nil, "[]")
+    }
+    let selected = frame.selectedCandle
+    let candleChanged = lastSelection.map { !Self.equal($0, selected) } ?? true
+    guard candleChanged || lastSelectionContentRevision != frame.contentRevision else { return nil }
+    let seriesValuesJson = Self.seriesValuesJson(frame)
+    lastSelectionContentRevision = frame.contentRevision
+    guard candleChanged || seriesValuesJson != lastSeriesValuesJson else { return nil }
+    lastSelection = selected
+    lastSeriesValuesJson = seriesValuesJson
+    return (selected, seriesValuesJson)
   }
 
   func emit(frame: ChartRenderFrame, host: ChartHostView, delegate: ChartHostViewDelegate?) {
@@ -91,33 +131,13 @@ final class ChartEventCoordinator {
       }
     }
 
-    let selected = frame.selectedCandle
-    if frame.crosshairVisible {
-      let candleChanged = !lastSelectionActive || lastSelection.map({ !Self.equal($0, selected) }) ?? true
-      let contentChanged = lastSelectionContentRevision != frame.contentRevision
-      if candleChanged || contentChanged {
-        let seriesValuesJson = Self.seriesValuesJson(frame)
-        lastSelectionContentRevision = frame.contentRevision
-        if candleChanged || seriesValuesJson != lastSeriesValuesJson {
-          lastSelectionActive = true
-          lastSelection = selected
-          lastSeriesValuesJson = seriesValuesJson
-          emitSelection(
-            selected,
-            active: true,
-            seriesValuesJson: seriesValuesJson,
-            host: host,
-            delegate: delegate
-          )
-        }
-      }
-    } else if lastSelectionActive {
-      lastSelectionActive = false
-      lastSelection = nil
-      lastSelectionContentRevision = nil
-      lastSeriesValuesJson = "[]"
+    if let change = takeSelectionChange(frame) {
       emitSelection(
-        NativeCandle(), active: false, seriesValuesJson: "[]", host: host, delegate: delegate
+        change.candle ?? NativeCandle(),
+        active: change.candle != nil,
+        seriesValuesJson: change.seriesValuesJson,
+        host: host,
+        delegate: delegate
       )
     }
 
@@ -125,6 +145,15 @@ final class ChartEventCoordinator {
       pendingHorizontalScale = false
       delegate?.chartHostView(host, horizontalScale: frame.horizontalScale)
     }
+    if suppressPriceScale {
+      priceScaleChanges.clear()
+    } else {
+      emitPriceScale(host: host, delegate: delegate)
+    }
+    emitPaneResize(frame, host: host, delegate: delegate)
+  }
+
+  private func emitPriceScale(host: ChartHostView, delegate: ChartHostViewDelegate?) {
     priceScaleChanges.emit(
       mainScale: { delegate?.chartHostView(host, yAxisScale: $0) },
       priceScale: { change in
@@ -136,6 +165,9 @@ final class ChartEventCoordinator {
         )
       }
     )
+  }
+
+  private func emitPaneResize(_ frame: ChartRenderFrame, host: ChartHostView, delegate: ChartHostViewDelegate?) {
     if let pendingPaneResize {
       self.pendingPaneResize = nil
       if pendingPaneResize.separator >= 0, pendingPaneResize.separator + 1 < frame.paneCount {

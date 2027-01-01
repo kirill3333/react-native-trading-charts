@@ -4,11 +4,11 @@ description: 'Group incoming trades into fewer native calls and manage their lif
 
 # Trade batcher
 
-A busy trade feed may deliver many individual messages between screen updates. Sending every message through a separate native call adds work even when those trades could be processed together. The trade batcher collects them briefly and forwards them in one `updateTrades` call.
+```ts
+createTradeBatcher(chartId: string, options?: TradeBatcherOptions): TradeBatcher
+```
 
-Create one batcher for each chart and feed, call `add` as trades arrive, and dispose it when the subscription ends. The default interval is 32 milliseconds. Batching keeps the individual trades so the native engine can still calculate their candle prices and volume.
-
-`createTradeBatcher(chartId: string, options?: TradeBatcherOptions): TradeBatcher` returns the `add`, `flush` and `dispose` methods. Use `flush` when you need to send the pending batch before a controlled transition.
+Create one batcher per chart and feed. The first queued trade starts a timer. When it fires, the batcher sends the trades in order through one `updateTrades` call. Native aggregation still sees each execution.
 
 | Property     | Type / values                       | Default | Description                                      |
 | ------------ | ----------------------------------- | ------- | ------------------------------------------------ |
@@ -26,6 +26,6 @@ Create one batcher for each chart and feed, call `add` as trades arrive, and dis
 
 ## Validation and teardown
 
-A blank `chartId` or invalid interval throws `TypeError` during creation. `add` validates immediately: timestamps are safe non-negative integer milliseconds and non-decreasing across the entire batcher lifetime, price is finite, and optional size is finite and non-negative. Equal timestamps are allowed. Invalid trades throw `TypeError`; adding after disposal throws `Error`.
+A blank `chartId` or invalid interval throws `TypeError`. `add` validates each trade immediately. Use nonnegative safe integer milliseconds, a finite price and an optional finite, nonnegative size. Timestamps can repeat but must never decrease, even across flushes.
 
-The timer starts with the first queued trade. The interval schedules delivery, but JavaScript scheduling can delay execution. `flush` sends queued trades and cancels the pending timer. `dispose` drops pending trades; call `flush()` before `dispose()` only when a controlled transition should deliver that final batch. Repeated `dispose` and `flush` after disposal are no-ops.
+The JavaScript event loop can delay delivery. `flush()` cancels the timer and sends queued trades immediately. Call it before `dispose()` to keep the last batch. After disposal, `add` throws `Error` and `flush` and `dispose` have no effect.

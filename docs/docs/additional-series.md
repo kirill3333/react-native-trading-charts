@@ -5,16 +5,15 @@ description: 'Add comparison prices or derived indicators to an existing chart.'
 # Additional series
 
 <figure>
-  <img src="/assets/moving-averages.webp" alt="SMA and EMA are drawn over the main candlestick series." width="240">
+  <img class="indicator-shot" src="/assets/moving-averages.webp" alt="SMA and EMA are drawn over the main candlestick series." width="340">
 </figure>
 
-An additional series puts another set of values on the same chart. Use one to overlay a moving average on price, compare two instruments, or show volume below the candles. The main series keeps its own data and remains the chart's time reference.
+Choose one owner per `seriesId`.
 
-There are two ways to supply those values. A comparison line has its own OHLC history, which your app loads and updates. An indicator such as SMA or RSI derives its values from an existing OHLC series and follows that source's updates automatically.
+- For a React-controlled series, edit the `additionalSeries` array. An indicator can reference a source later in that array.
+- For a runtime series, add its source first, then call [addSeries](/docs/api/commands#addseries) with a new ID. Reapplying chart props preserves runtime series. If their pane disappears, they stay hidden until the pane and scale return.
 
-Declare series in the `additionalSeries` prop when they are part of the screen's layout. Use `TradingCharts.addSeries` and `removeSeries` when users need to add or remove them, for example from an indicator picker. Each series needs its own `seriesId` and a target pane. A price comparison can share the main pane; values with different units, such as volume, usually need a [separate pane](/docs/panes) and scale.
-
-The chart applies each new `additionalSeries` array as a single update. An indicator can reference a source that appears later in the array. Reordering entries or switching between OHLC render types preserves the history for each `seriesId`. Switching between OHLC and standalone histogram data starts an empty history. If the chart rejects a declaration, it keeps the previous configuration and series data.
+The engine applies declarations together. Reordering entries or switching OHLC render types preserves history by ID. Switching between OHLC data and a standalone histogram clears that series. Removing a source also removes its dependent indicators. A declaration that conflicts with a runtime ID leaves the previous configuration intact.
 
 ## Configuration
 
@@ -24,16 +23,12 @@ The chart applies each new `additionalSeries` array as a single update. An indic
 | `paneId`         | Existing pane ID                                                                             | Required       | Target pane.                                         |
 | `priceScaleId`   | Target pane's scale ID                                                                       | Required       | Must match the pane price scale.                     |
 | `visible`        | `boolean`                                                                                    | `true`         | Controls rendering without removing the series.      |
-| `type`           | `'candlestick'`, `'hollowCandlestick'`, `'bar'`, `'line'`, `'area'`, `'histogram'`, `'macd'`, `'boll'`, `'kdj'`, `'sar'` | Required       | Series geometry or composite indicator.         |
-| `source`         | OHLC field, derived indicator, or histogram source                                           | Type-specific  | Line/area value field or native-derived/data source. |
-| `gapThresholdMs` | Positive milliseconds                                                                        | `undefined`    | Optional line/area gap splitting.                    |
-| `appearance`     | Type-specific style                                                                          | Theme fallback | Optional line, area, or histogram style.             |
+| `type`           | `'candlestick'`, `'hollowCandlestick'`, `'bar'`, `'line'`, `'area'`, `'baseline'`, `'histogram'`, `'macd'`, `'boll'`, `'kdj'`, `'sar'` | Required       | Series geometry or composite indicator.         |
+| `source`         | OHLC field, derived indicator, or histogram source                                           | Type-specific  | OHLC field or source definition. |
+| `gapThresholdMs` | Positive milliseconds                                                                        | `undefined`    | Breaks a continuous path across time gaps.                    |
+| `appearance`     | Type-specific style                                                                          | Theme fallback | Series-specific colors and stroke or fill settings.             |
 
-Derived volume follows its OHLC source automatically when history, candle, or
-trade updates arrive. Standalone series use `setSeriesData`,
-`prependSeriesData`, and `updateSeriesData`.
-
-Identifiers accept letters, numbers, `.`, `_` and `-`. `main` is reserved. Target a declared pane and its matching price scale. The main pane exists by default; declare any extra pane before adding series to it.
+IDs accept ASCII letters, numbers, `.`, `_` and `-`. The main pane exists by default. Declare any [additional panes](/docs/panes) before adding series that target them.
 
 ## Runtime comparison series
 
@@ -43,12 +38,16 @@ The example loads a comparison line with its own OHLC history. Its button remove
 
 ## Data ownership
 
-OHLC-backed line and area series still receive full `OhlcCandle` objects. Standalone histograms receive `HistogramPoint` objects. Use `setSeriesData`, `prependSeriesData` and `updateSeriesData` to load, prepend and update data-backed series. Derived volume and indicators follow their OHLC source; do not write data directly into them.
+| Series | Input |
+| --- | --- |
+| Candles, bars, line, area and [baseline](/docs/series-types#baseline) | Full `OhlcCandle` records, even when the plot uses only one price field. |
+| [Standalone histogram](/docs/volume#standalone-histogram) | `HistogramPoint` records with a timestamp and scalar value. |
+| Derived volume and indicators | An existing OHLC source. Update that source to recalculate the series. |
 
-Use the `additionalSeries` prop for series declared in React, as in the indicator guides. When you also add or remove series through commands, keep that prop consistent with the layout you want. The prop configures series; data updates still go through the command API. Set `visible: false` to hide a series without removing it.
+Use `setSeriesData`, `prependSeriesData` and `updateSeriesData` for series with independent data. Set `visible: false` to hide a series without removing it.
 
-See [Bollinger Bands](/docs/bollinger-bands) for a three-line price overlay with a gradient fill and configurable period, deviation multiplier, and OHLC source.
+## Derived indicators
 
-See [Parabolic SAR](/docs/parabolic-sar) for a price overlay with hollow circles, configurable acceleration and three trend/reversal colors.
+[Moving averages](/docs/moving-averages), [Bollinger Bands](/docs/bollinger-bands) and [Parabolic SAR](/docs/parabolic-sar) share the source pane and scale. [RSI](/docs/rsi) and [MACD](/docs/macd) require non-main panes and cannot share one another's pane. [Williams %R](/docs/williams-r) and [KDJ](/docs/kdj) each require a pane dedicated to that indicator. A separate [volume](/docs/volume) pane keeps volume and price on independent scales.
 
-[Baseline series](/docs/series-types#baseline) support both fixed-price and pane-percentage bases, with separate outline and gradient colors above and below the level. They accept OHLC data and can be added declaratively or with `addSeries()`.
+Where supported, the legend follows the selected candle or the last visible main candle. A dash means the series has no value at that timestamp. Set `legendVisible: false` or call [setSeriesLegendVisible](/docs/api/commands#setserieslegendvisible) to hide the legend without changing selection data.

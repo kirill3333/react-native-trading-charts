@@ -70,10 +70,6 @@ export function TimeIntervalSelector<TInterval extends string>({
 function createStyles(colors: AppThemeColors) {
   return StyleSheet.create({
     container: {
-      borderBottomColor: colors.borderSubtle,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderTopColor: colors.borderSubtle,
-      borderTopWidth: StyleSheet.hairlineWidth,
       flexGrow: 0,
     },
     content: {
@@ -83,23 +79,23 @@ function createStyles(colors: AppThemeColors) {
     },
     button: {
       alignItems: 'center',
-      borderRadius: 8,
+      borderRadius: 18,
       justifyContent: 'center',
       marginRight: 6,
-      minWidth: 48,
+      minWidth: 42,
       paddingHorizontal: 12,
       paddingVertical: 8,
     },
-    buttonSelected: { backgroundColor: colors.accent },
+    buttonSelected: { backgroundColor: colors.control },
     text: {
       color: colors.textSecondary,
       fontSize: 13,
       fontWeight: '700',
     },
     textSelected: {
-      color: colors.onAccent,
+      color: colors.text,
       fontSize: 13,
-      fontWeight: '800',
+      fontWeight: '600',
     },
     pressed: { opacity: 0.7 },
   });
