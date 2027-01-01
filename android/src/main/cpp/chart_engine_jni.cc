@@ -25,6 +25,7 @@ using trading_charts::ChartConfig;
 using trading_charts::ChartEngine;
 using trading_charts::Color;
 using trading_charts::CrosshairSeriesValue;
+using trading_charts::GeometryBuffer;
 using trading_charts::OhlcValueSource;
 using trading_charts::OutsideSessionPolicy;
 using trading_charts::PaneConfig;
@@ -428,6 +429,37 @@ std::shared_ptr<const RenderSnapshot>* SnapshotFromHandle(jlong handle) {
   return reinterpret_cast<std::shared_ptr<const RenderSnapshot>*>(handle);
 }
 
+// Native-endian direct-buffer ABI. The payload goes to the VBO, the command
+// tail stays on the CPU. Do not copy size_t fields or implicit padding.
+struct PackedDrawBatch {
+  jint kind;
+  jint first_float;
+  jint count;
+  trading_charts::DrawParams first;
+  trading_charts::DrawParams second;
+  trading_charts::DrawParams clip;
+  trading_charts::DrawParams stroke;
+};
+static_assert(sizeof(PackedDrawBatch) == 76);
+
+const GeometryBuffer* SnapshotGeometry(jlong handle) {
+  const auto* holder = SnapshotFromHandle(handle);
+  return holder && *holder ? (*holder)->content_geometry.get() : nullptr;
+}
+
+jint GeometryBytes(const GeometryBuffer& geometry) {
+  constexpr size_t kLimit = std::numeric_limits<jint>::max();
+  if (geometry.data.size() > kLimit / sizeof(float)) {
+    return -1;
+  }
+  const size_t bytes = geometry.data.size() * sizeof(float);
+  if (geometry.batches.size() > (kLimit - bytes) / sizeof(PackedDrawBatch)) {
+    return -1;
+  }
+  return static_cast<jint>(bytes +
+                           geometry.batches.size() * sizeof(PackedDrawBatch));
+}
+
 int StatusValue(UpdateStatus status) {
   switch (status) {
     case UpdateStatus::kApplied:
@@ -681,7 +713,18 @@ Java_com_tradingcharts_ChartEngineNative_nativeRoundTripSeriesPayload(
 
 JNIEXPORT jlong JNICALL
 Java_com_tradingcharts_ChartEngineNative_nativeCreate(JNIEnv*, jclass) {
-  return reinterpret_cast<jlong>(new ChartEngine());
+  return reinterpret_cast<jlong>(
+      new ChartEngine(trading_charts::RendererCapabilities{
+          true, true, true, true, true, true, true}));
+}
+
+JNIEXPORT void JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeDisableInstancing(JNIEnv*,
+                                                                 jclass,
+                                                                 jlong handle) {
+  if (auto* instance = EngineFromHandle(handle)) {
+    instance->DisableInstancing();
+  }
 }
 
 JNIEXPORT void JNICALL Java_com_tradingcharts_ChartEngineNative_nativeDestroy(
@@ -1478,7 +1521,7 @@ Java_com_tradingcharts_ChartEngineNative_nativeYAxisValueAt(JNIEnv* env, jclass,
 JNIEXPORT void JNICALL Java_com_tradingcharts_ChartEngineNative_nativeSetSize(
     JNIEnv*, jclass, jlong handle, jfloat width, jfloat height) {
   if (auto* instance = EngineFromHandle(handle)) {
-    instance->SetSize(width, height);
+    instance->SetSize(width, height, width);
   }
 }
 
@@ -1570,16 +1613,6 @@ Java_com_tradingcharts_ChartEngineNative_nativeScrollToRealTime(
     JNIEnv*, jclass, jlong handle, jdouble progress) {
   if (auto* instance = EngineFromHandle(handle)) {
     return instance->ScrollToRealTime(progress) ? JNI_TRUE : JNI_FALSE;
-  }
-  return JNI_FALSE;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_tradingcharts_ChartEngineNative_nativeScaleY(JNIEnv*, jclass,
-                                                      jlong handle,
-                                                      jfloat delta) {
-  if (auto* instance = EngineFromHandle(handle)) {
-    return instance->ScaleY(delta) ? JNI_TRUE : JNI_FALSE;
   }
   return JNI_FALSE;
 }
@@ -1701,6 +1734,21 @@ Java_com_tradingcharts_ChartEngineNative_nativeEngineRevision(JNIEnv*, jclass,
   return 0;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeShouldPrepareSnapshot(
+    JNIEnv*, jclass, jlong handle) {
+  auto* instance = EngineFromHandle(handle);
+  return instance && instance->ShouldPrepareSnapshot();
+}
+
+JNIEXPORT void JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativePrepareSnapshot(JNIEnv*, jclass,
+                                                               jlong handle) {
+  if (auto* instance = EngineFromHandle(handle)) {
+    instance->PrepareSnapshot();
+  }
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_tradingcharts_ChartEngineNative_nativeAcquireSnapshot(JNIEnv*, jclass,
                                                                jlong handle) {
@@ -1732,57 +1780,77 @@ Java_com_tradingcharts_ChartEngineNative_nativeSnapshotContentRevision(
                            : 0;
 }
 
-JNIEXPORT jint JNICALL
-Java_com_tradingcharts_ChartEngineNative_nativeSnapshotContentVertexCount(
+JNIEXPORT jlong JNICALL
+Java_com_tradingcharts_ChartEngineNative_nativeSnapshotContentLayout(
     JNIEnv*, jclass, jlong handle) {
-  auto* holder = SnapshotFromHandle(handle);
-  const auto* value = holder && *holder ? holder->get() : nullptr;
-  const std::vector<float>* vertices = value && value->content_vertices
-                                           ? value->content_vertices.get()
-                                           : nullptr;
-  const size_t count = vertices ? vertices->size() : 0;
-  if (count >
-      static_cast<size_t>(std::numeric_limits<jint>::max()) / sizeof(float)) {
+  const auto* geometry = SnapshotGeometry(handle);
+  if (!geometry) {
+    return 0;
+  }
+  if (GeometryBytes(*geometry) < 0) {
     return -1;
   }
-  return static_cast<jint>(count);
+  return (static_cast<jlong>(geometry->batches.size()) << 32) |
+         static_cast<jlong>(geometry->data.size());
 }
 
 JNIEXPORT jint JNICALL
-Java_com_tradingcharts_ChartEngineNative_nativeCopySnapshotContentVertices(
+Java_com_tradingcharts_ChartEngineNative_nativeCopySnapshotContent(
     JNIEnv* env, jclass, jlong handle, jobject target) {
-  auto* holder = SnapshotFromHandle(handle);
-  const auto* value = holder && *holder ? holder->get() : nullptr;
-  const std::vector<float>* vertices = value && value->content_vertices
-                                           ? value->content_vertices.get()
-                                           : nullptr;
-  const size_t count = vertices ? vertices->size() : 0;
-  if (count >
-      static_cast<size_t>(std::numeric_limits<jint>::max()) / sizeof(float)) {
+  const auto* geometry = SnapshotGeometry(handle);
+  const jint bytes = geometry ? GeometryBytes(*geometry) : 0;
+  if (!geometry || bytes <= 0) {
+    return bytes;
+  }
+  if (!target || env->GetDirectBufferCapacity(target) < bytes) {
     return -1;
   }
-  if (count == 0) {
-    return 0;
-  }
-  if (!target) {
+  auto* destination =
+      static_cast<std::byte*>(env->GetDirectBufferAddress(target));
+  if (!destination) {
     return -1;
   }
-  void* destination = env->GetDirectBufferAddress(target);
-  const jlong capacity = env->GetDirectBufferCapacity(target);
-  const size_t byte_count = count * sizeof(float);
-  if (!destination || capacity < 0 ||
-      static_cast<size_t>(capacity) < byte_count) {
-    return -1;
+  const size_t payload = geometry->data.size() * sizeof(float);
+  std::memcpy(destination, geometry->data.data(), payload);
+  destination += payload;
+  for (const auto& batch : geometry->batches) {
+    const PackedDrawBatch command{static_cast<jint>(batch.kind),
+                                  static_cast<jint>(batch.first_float),
+                                  static_cast<jint>(batch.count),
+                                  batch.first,
+                                  batch.second,
+                                  batch.clip,
+                                  batch.stroke};
+    std::memcpy(destination, &command, sizeof(command));
+    destination += sizeof(command);
   }
-  std::memcpy(destination, vertices->data(), byte_count);
-  return static_cast<jint>(count);
+  return bytes;
 }
 
 JNIEXPORT jfloatArray JNICALL
-Java_com_tradingcharts_ChartEngineNative_nativeSnapshotOverlayVertices(
-    JNIEnv* env, jclass, jlong handle) {
+Java_com_tradingcharts_ChartEngineNative_nativeSnapshotOverlay(JNIEnv* env,
+                                                               jclass,
+                                                               jlong handle) {
   auto* holder = SnapshotFromHandle(handle);
   const auto* value = holder && *holder ? holder->get() : nullptr;
+  // The compact path passes three vec4 uniforms and one RGBA attribute.
+  // A triangle fallback always has a multiple of six floats.
+  if (value && value->crosshair_instances.pattern.x > 0) {
+    const auto& lines = value->crosshair_instances;
+    constexpr jsize kUniformFloats = 16;
+    const std::array<jfloat, kUniformFloats> data{
+        lines.vertical.x,   lines.vertical.y,   lines.vertical.z,
+        lines.vertical.w,   lines.horizontal.x, lines.horizontal.y,
+        lines.horizontal.z, lines.horizontal.w, lines.pattern.x,
+        lines.pattern.y,    lines.pattern.z,    lines.pattern.w,
+        lines.color.x,      lines.color.y,      lines.color.z,
+        lines.color.w};
+    jfloatArray result = env->NewFloatArray(kUniformFloats);
+    if (result) {
+      env->SetFloatArrayRegion(result, 0, kUniformFloats, data.data());
+    }
+    return result;
+  }
   const jsize count =
       value ? static_cast<jsize>(value->overlay_vertices.size()) : 0;
   jfloatArray result = env->NewFloatArray(count);

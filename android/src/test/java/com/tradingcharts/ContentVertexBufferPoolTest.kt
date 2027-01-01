@@ -44,6 +44,45 @@ class ContentVertexBufferPoolTest {
   }
 
   @Test
+  fun zoomGrowthAbsorbsSmallChangesWithoutDoublingTheSlot() {
+    val pool = ContentVertexBufferPool()
+    val first = checkNotNull(pool.acquire(16000, 1, 3))
+    first.release()
+    val zoomed = checkNotNull(pool.acquire(164000, 2, 5))
+    val buffer = zoomed.writableBuffer()
+    assertTrue(buffer.capacity() <= zoomed.byteCount * 5 / 4)
+    zoomed.release()
+    val panned = checkNotNull(pool.acquire(164500, 3, 6))
+    assertSame(buffer, panned.writableBuffer())
+    assertEquals(164500 * Float.SIZE_BYTES, panned.bufferForGl().remaining())
+    panned.release()
+    val grown = checkNotNull(pool.acquire(buffer.capacity() / Float.SIZE_BYTES + 1, 4, 6))
+    assertTrue(grown.writableBuffer().capacity() in grown.byteCount..grown.byteCount * 5 / 4)
+    grown.release()
+  }
+
+  @Test
+  fun commandsSurviveUploadAndContextRecreation() {
+    val pool = ContentVertexBufferPool()
+    val lease = checkNotNull(pool.acquire(floatCount = 26, contentRevision = 3, batchCount = 2))
+    val bytes = 26 * Float.SIZE_BYTES
+    val second = bytes + DRAW_BATCH_BYTES
+    assertEquals(bytes + 152, lease.byteCount)
+    lease.writableBuffer().putInt(second, 4).putInt(second + 4, 18).putFloat(second + 12, 0.25f)
+    lease.writableBuffer().putFloat(second + 72, 123f)
+    repeat(2) {
+      assertEquals(bytes, lease.bufferForGl().remaining())
+      val commands = lease.commands()
+      assertEquals(lease.byteCount, commands.limit())
+      assertEquals(4, commands.getInt(second))
+      assertEquals(123f, commands.getFloat(second + 72), 0f)
+      assertEquals(18, commands.getInt(second + 4))
+      assertEquals(0.25f, commands.getFloat(second + 12), 0f)
+    }
+    lease.release()
+  }
+
+  @Test
   fun releaseIsIdempotent() {
     val pool = ContentVertexBufferPool(slotCount = 2)
     val lease = assertNotNullLease(pool.acquire(floatCount = 6, contentRevision = 1))

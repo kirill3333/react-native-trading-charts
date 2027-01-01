@@ -14,11 +14,10 @@ public final class ChartHostView: UIView {
 #endif
   @objc public weak var delegate: ChartHostViewDelegate?
 
-  private let engine = ChartEngineClient()
+  private let engine: ChartEngineClient
   private let metalView: MTKView
   private let renderer: ChartMetalRenderer
   private let pulseDot = ChartPulseDot()
-  private let overlay = ChartOverlayView(frame: .zero)
   private let scheduler = ChartFrameScheduler()
   private let momentum = ChartMomentumController()
   private let realTimeScroll = ChartRealTimeScrollController()
@@ -31,7 +30,14 @@ public final class ChartHostView: UIView {
   public override init(frame: CGRect) {
     let metalView = MTKView(frame: frame, device: MTLCreateSystemDefaultDevice())
     self.metalView = metalView
-    self.renderer = ChartMetalRenderer(view: metalView)
+    let renderer = ChartMetalRenderer(view: metalView)
+    self.renderer = renderer
+    engine = ChartEngineClient(
+      rings: renderer.supportsRings, paletteRects: renderer.supportsPaletteRects,
+      candles: renderer.supportsCandles, strokes: renderer.supportsStrokes,
+      sdfCandles: renderer.supportsSdfCandles, fillSpans: renderer.supportsFillSpans,
+      crosshairInstances: renderer.supportsCrosshairInstances
+    )
     super.init(frame: frame)
 
     metalView.colorPixelFormat = .bgra8Unorm
@@ -40,17 +46,16 @@ public final class ChartHostView: UIView {
     metalView.enableSetNeedsDisplay = true
     metalView.delegate = renderer
     addSubview(metalView)
-    addSubview(overlay)
-    overlay.layer.insertSublayer(pulseDot.clip, at: 0)
+    layer.addSublayer(pulseDot.clip)
 
     scheduler.onFrame = { [weak self] displayLink in
       self?.renderFrame(displayLink)
     }
+    renderer.onDrawableResize = { [weak self] in self?.setNeedsLayout() }
     renderer.onNeedsFrame = { [weak self] in self?.requestFrame() }
     renderer.onDidCommit = { [weak self] frame in
       guard let self else { return }
       if !self.isHidden { self.pulseDot.apply(frame) }
-      self.overlay.apply(frame: frame)
       self.lastDrawnRevision = frame.revision
       self.forceNextDraw = false
     }
@@ -99,8 +104,10 @@ public final class ChartHostView: UIView {
   public override func layoutSubviews() {
     super.layoutSubviews()
     metalView.frame = bounds
-    overlay.frame = bounds
-    engine.setSize(width: Float(bounds.width), height: Float(bounds.height))
+    engine.setSize(
+      width: Float(bounds.width), height: Float(bounds.height),
+      drawableWidth: metalView.sampleCount == 1 ? Float(metalView.drawableSize.width) : 0
+    )
     requestFrame()
   }
 
@@ -147,7 +154,7 @@ public final class ChartHostView: UIView {
     events.priceScaleChanges.clear()
     configuration = next
     pulseDot.configure(next)
-    overlay.apply(configuration: next)
+    renderer.textRenderer?.configure(next)
     interaction.apply(config: next.native, panesResizable: next.panesResizable)
 
     requestFrame()
@@ -226,7 +233,7 @@ public final class ChartHostView: UIView {
   @objc(setSeriesLegendVisible:visible:)
   public func setSeriesLegendVisible(_ seriesId: String, visible: Bool) {
     if engine.setSeriesLegendVisible(seriesId, visible: visible) {
-      overlay.invalidateLegendLayout()
+      renderer.textRenderer?.invalidateLegendLayout()
       requestFrame()
     }
   }
@@ -322,7 +329,7 @@ public final class ChartHostView: UIView {
     // Replace retained presentation state without disturbing in-flight readers.
     let frame = engine.snapshot()
     renderer.submit(frame, background: NativeColor())
-    overlay.apply(frame: frame)
+    renderer.textRenderer?.configure(nil)
   }
 
   @objc public func candleData() -> [NSNumber] {
@@ -369,7 +376,7 @@ public final class ChartHostView: UIView {
       signpostID: snapshotId,
       "revision=%{public}llu vertices=%{public}lu",
       frame.revision,
-      (frame.contentVertexCount + frame.overlayVertexCount) / 6
+      (frame.triangleFloatCount + frame.overlayVertexCount) / 6
     )
     renderer.submit(frame, background: configuration?.native.background ?? NativeColor())
     if forceNextDraw || frame.revision != lastDrawnRevision {

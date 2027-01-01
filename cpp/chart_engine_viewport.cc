@@ -46,14 +46,17 @@ double ChartEngine::DataXMaxLocked() const {
          XDomainUnitLocked() * kTrailingDataPaddingInSlots;
 }
 
-void ChartEngine::SetSize(float width, float height) {
+void ChartEngine::SetSize(float width, float height, float drawable_width) {
   MutationScope mutation(*this);
   const float next_width = std::max(width, 0.0F);
   const float next_height = std::max(height, 0.0F);
-  if (next_width == width_ && next_height == height_) {
+  const float pixels = drawable_width > 0 ? drawable_width : 0;
+  if (next_width == width_ && next_height == height_ &&
+      pixels == drawable_width_) {
     return;
   }
   mutation.ContentChanged();
+  drawable_width_ = pixels;
   width_ = next_width;
   height_ = next_height;
 }

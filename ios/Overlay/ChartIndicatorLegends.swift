@@ -3,7 +3,7 @@
 
 import UIKit
 
-extension ChartOverlayView {
+extension ChartLabelLayout {
   private func legendTitle(_ legend: NativeIndicatorLegend) -> String {
     switch legend.kind {
     case .sma: return "SMA \(legend.period)"
@@ -29,15 +29,13 @@ extension ChartOverlayView {
   }
 
   private func legendLayout(
-    _ text: String, color: NativeColor?, style: OverlayStyle, metrics: inout OverlayUpdateMetrics
+    _ text: String, color: NativeColor?
   ) -> ChartTextLayout {
     let suffix = color.map { "\($0.r),\($0.g),\($0.b),\($0.a)" } ?? "axis"
     let key = "\(suffix)\u{1f}\(text)" as NSString
     if let cached = indicatorLayoutCache.object(forKey: key) {
-      metrics.layoutCacheHits += 1
       return cached
     }
-    metrics.layoutCacheMisses += 1
     let attributes = color.map { replacingColor(style.yAxis, color: uiColor($0)) } ?? style.yAxis
     let layout = ChartTextLayout(text: text, attributes: attributes)
     indicatorLayoutCache.setObject(layout, forKey: key)
@@ -69,9 +67,10 @@ extension ChartOverlayView {
     return best
   }
 
-  func applyLegends(frame: ChartRenderFrame, style: OverlayStyle, metrics: inout OverlayUpdateMetrics) {
+  func legendLabels(frame: ChartRenderFrame)
+    -> [TextPresentation] {
     var nextY = (0..<frame.paneCount).map { CGFloat(frame.pane(at: $0).plot.top) + 5 }
-    var nextLayer = 0
+    var labels: [TextPresentation] = []
     legendBounds = Array(repeating: .null, count: frame.paneCount)
     for index in 0..<frame.indicatorLegendCount {
       let legend = frame.indicatorLegend(at: index)
@@ -109,7 +108,7 @@ extension ChartOverlayView {
           }
           color = value.color
         }
-        let layout = legendLayout(text, color: color, style: style, metrics: &metrics)
+        let layout = legendLayout(text, color: color)
         if x > left && x + layout.size.width > right {
           x = left
           y += rowHeight + 2
@@ -118,14 +117,12 @@ extension ChartOverlayView {
         rowHeight = max(rowHeight, layout.size.height)
         guard right > left, y + rowHeight <= CGFloat(pane.plot.bottom) else { break }
         let rect = CGRect(x: x, y: y, width: min(right - x, layout.size.width), height: layout.size.height)
-        _ = legendPool.apply(layout: layout, to: legendPool.item(at: nextLayer), frame: rect, metrics: &metrics)
+        labels.append(TextPresentation(layout: layout, frame: rect))
         legendBounds[paneIndex] = legendBounds[paneIndex].union(rect)
-        nextLayer += 1
         x += layout.size.width + 5
       }
       nextY[paneIndex] = y + rowHeight + 2
     }
-    legendPool.hide(from: nextLayer)
-    visibleLegendLabels = nextLayer
+    return labels
   }
 }

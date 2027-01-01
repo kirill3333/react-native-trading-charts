@@ -14,14 +14,16 @@ xcrun swiftc -swift-version 5 -D TRADING_CHARTS_EXAMPLE_DIAGNOSTICS -warnings-as
   -I "$xctest_libraries" -L "$xctest_libraries" \
   -Xlinker -rpath -Xlinker "$xctest_libraries" \
   -Xlinker -rpath -Xlinker "$xctest_developer/Library/PrivateFrameworks" \
+  "$repo_root/ios/Rendering/ChartGlyphAtlas.swift" \
+  "$repo_root/tools/swift/ChartGlyphAtlasTests.swift" \
   "$repo_root/ios/Rendering/ChartVertexBufferPool.swift" \
   "$repo_root/ios/Host/ChartPriceScaleChanges.swift" \
   "$repo_root/ios/Rendering/ChartPresentationDiagnostics.swift" \
   "$repo_root/example/ios/TradingChartsExample/Performance/PerformanceMeasurements.swift" \
   "$repo_root/example/ios/TradingChartsExample/Performance/PerformanceThreadReader.swift" \
   "$repo_root/ios/Registry/TradingChartsRegistry.swift" \
-  "$repo_root/ios/Overlay/PriceLineLayerPool.swift" \
-  "$repo_root/tools/swift/PriceLineLayerPoolTests.swift" \
+  "$repo_root/ios/Overlay/PriceLineOrder.swift" \
+  "$repo_root/tools/swift/PriceLineOrderTests.swift" \
   "$repo_root/tools/swift/LegendRegistryTests.swift" \
   "$repo_root/tools/swift/PerformanceTests.swift" \
   "$repo_root/tools/swift/main.swift" \

@@ -92,30 +92,99 @@ final class ExamplePerformanceTests: XCTestCase {
     XCTAssertEqual(delivery.offer(["timestamp": 2000])?["sequence"] as? Int, 3)
   }
 
+  func testGPUPercentilesUploadsAndIdleWindows() throws {
+    let measurement = window()
+    measurement.setConnected(true)
+    _ = measurement.sample(at: 1, threads: [])
+    for index in (1...100).reversed() {
+      measurement.recordCompletion(gpuMs: Double(index), content: 100, overlay: 2, text: 3,
+                                   atlas: 0, capacity: 500, growths: 0)
+    }
+    measurement.recordCompletion(gpuMs: 0, content: 0, overlay: 2, text: 0,
+                                 atlas: 256, capacity: 700, growths: 1)
+    func sample(_ time: Double) throws -> [String: Any] {
+      try XCTUnwrap(measurement.sample(at: time, threads: [])?["metal"] as? [String: Any])
+    }
+    let active = try sample(2)
+    XCTAssertEqual(active["commands"] as? Int, 101)
+    XCTAssertEqual(active["timedCommands"] as? Int, 100)
+    XCTAssertEqual(active["gpuP50Ms"] as? Double, 50)
+    XCTAssertEqual(active["gpuP95Ms"] as? Double, 95)
+    XCTAssertEqual(active["gpuP99Ms"] as? Double, 99)
+    XCTAssertEqual(active["contentBytes"] as? Int, 10000)
+    XCTAssertEqual(active["overlayBytes"] as? Int, 202)
+    XCTAssertEqual(active["textBytes"] as? Int, 300)
+    XCTAssertEqual(active["atlasBytes"] as? Int, 256)
+    XCTAssertEqual(active["growths"] as? Int, 1)
+    let idle = try sample(3)
+    XCTAssertTrue(idle["gpuP50Ms"] is NSNull)
+    XCTAssertEqual(idle["commands"] as? Int, 0)
+    XCTAssertEqual(idle["growths"] as? Int, 0)
+    XCTAssertEqual(idle["contentBytes"] as? Int, 0)
+    XCTAssertEqual(idle["capacityBytes"] as? Int, 700)
+    measurement.setConnected(false)
+    XCTAssertTrue(measurement.sample(at: 4, threads: [])?["metal"] is NSNull)
+    measurement.setConnected(true)
+    _ = measurement.sample(at: 5, threads: [])
+    let reattached = try sample(6)
+    XCTAssertTrue(reattached["capacityBytes"] is NSNull)
+  }
+
+  func testPoolCountsWritesOnlyOnUpload() throws {
+    let pool = ChartVertexBufferPool<Int> { $0 }
+    let first = try XCTUnwrap(pool.acquire(revision: 1, byteCount: 1024) { _ in true })
+    XCTAssertEqual(pool.uploadedBytes, 1024)
+    XCTAssertEqual(pool.growths, 1)
+    let shared = try XCTUnwrap(pool.acquire(revision: 1, byteCount: 1024) { _ in false })
+    XCTAssertEqual(pool.uploadedBytes, 0)
+    XCTAssertEqual(pool.growths, 0)
+    let second = try XCTUnwrap(pool.acquire(revision: 2, byteCount: 256) { _ in true })
+    XCTAssertEqual(pool.capacityBytes, first.capacity + second.capacity)
+    pool.release(first)
+    pool.release(shared)
+    pool.release(second)
+    let resized = try XCTUnwrap(pool.acquire(revision: 3, byteCount: 8192) { _ in true })
+    XCTAssertEqual(pool.capacityBytes, resized.capacity + second.capacity)
+    XCTAssertEqual(pool.growths, 1)
+    pool.release(resized)
+  }
+
   func testPresentationCallbacksStopWithObserverAndOwner() throws {
     let bridge = ChartPresentationDiagnostics.shared
     var frames: [Double] = []
     var connected: [Bool] = []
-    let token = bridge.observe("test-chart", frame: { frames.append($0) }, connection: { connected.append($0) })
+    var durations: [Double] = []
+    let token = bridge.observe(
+      "test-chart", frame: { frames.append($0) },
+      completion: { ms, _, _, _, _, _, _ in durations.append(ms) },
+      connection: { connected.append($0) }
+    )
+    let stats = ChartBufferStats(content: 1, overlay: 0, text: 0, atlas: 0, capacity: 100, growths: 1)
     XCTAssertEqual(connected, [false])
     bridge.connect(owner: "test-owner", chartId: "test-chart")
     XCTAssertEqual(connected, [false, true])
-    let handler = try XCTUnwrap(bridge.presentationHandler(owner: "test-owner"))
-    handler(0)
-    handler(1)
+    let handler = try XCTUnwrap(bridge.renderHandler(owner: "test-owner"))
+    handler(.presented(0))
+    handler(.presented(1))
+    handler(.completed(start: 2, end: 2.125, buffers: stats))
+    handler(.completed(start: 0, end: 3, buffers: stats))
+    handler(.completed(start: 2, end: .infinity, buffers: stats))
+    XCTAssertEqual(durations, [125, 0, 0])
     XCTAssertEqual(frames, [1])
     bridge.connect(owner: "test-owner", chartId: nil)
-    handler(2)
+    handler(.presented(2))
+    handler(.completed(start: 3, end: 4, buffers: stats))
+    XCTAssertEqual(durations.count, 3)
     XCTAssertEqual(frames, [1])
     bridge.connect(owner: "test-owner", chartId: "test-chart")
-    handler(3)
+    handler(.presented(3))
     XCTAssertEqual(frames, [1])
-    let newHandler = try XCTUnwrap(bridge.presentationHandler(owner: "test-owner"))
-    newHandler(4)
+    let newHandler = try XCTUnwrap(bridge.renderHandler(owner: "test-owner"))
+    newHandler(.presented(4))
     bridge.removeObserver(token)
-    newHandler(5)
+    newHandler(.presented(5))
     XCTAssertEqual(frames, [1, 4])
-    XCTAssertNil(bridge.presentationHandler(owner: "test-owner"))
+    XCTAssertNil(bridge.renderHandler(owner: "test-owner"))
     bridge.connect(owner: "test-owner", chartId: nil)
   }
 

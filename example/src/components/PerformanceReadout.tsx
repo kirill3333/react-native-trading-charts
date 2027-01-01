@@ -9,6 +9,44 @@ function format(value: number | null | undefined, suffix = '') {
   return value == null ? '—' : `${value.toFixed(1)}${suffix}`;
 }
 
+function formatBytes(bytes: number | null) {
+  if (bytes == null) return '—';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+function MetalReadout({ sample }: { sample: PerformanceSample }) {
+  const { mode } = useAppTheme();
+  const styles = THEMED_STYLES[mode];
+  const metal = sample.metal;
+  if (!metal) return null;
+  const { contentBytes, overlayBytes, textBytes, atlasBytes } = metal;
+  const bytes = contentBytes + overlayBytes + textBytes + atlasBytes;
+  const rate = formatBytes((bytes * 1000) / sample.intervalMs);
+  const ms = (value: number | null) => value?.toFixed(3) ?? '—';
+  const lines = [
+    `GPU ms   p50 ${ms(metal.gpuP50Ms)}   p95 ${ms(metal.gpuP95Ms)}   p99 ${ms(metal.gpuP99Ms)}`,
+    `Writes ${rate}/s   Pool ${formatBytes(metal.capacityBytes)}   Grows ${metal.growths}`,
+    `Plot ${formatBytes(contentBytes)}   Cross ${formatBytes(overlayBytes)}   Text ${formatBytes(textBytes)}   Atlas ${formatBytes(atlasBytes)}`,
+  ];
+  return (
+    <View style={styles.metal}>
+      {lines.map((line) => (
+        <Text
+          key={line.split(' ')[0]}
+          style={styles.details}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.7}
+        >
+          {line}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
 export function PerformanceReadout({
   sample,
   android,
@@ -67,6 +105,7 @@ export function PerformanceReadout({
         {cpu}
         {fps}
       </View>
+      {!android && sample && <MetalReadout sample={sample} />}
     </View>
   );
 }
@@ -118,6 +157,8 @@ function createStyles(colors: AppThemeColors) {
       borderBottomColor: colors.borderSubtle,
       borderBottomWidth: StyleSheet.hairlineWidth,
     },
+    metal: { marginTop: 6, gap: 2 },
+    details: { color: colors.text, fontSize: 12, fontVariant: ['tabular-nums'] },
     compactPanel: { paddingHorizontal: 10, paddingVertical: 8 },
     compactRow: { columnGap: 6 },
     compactLabel: { fontSize: 12 },

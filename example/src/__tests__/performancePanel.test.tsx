@@ -90,6 +90,43 @@ describe('performance readout', () => {
     }
   }
 
+  it('shows GPU percentiles and uses the actual window for the write rate', () => {
+    const metal = {
+      commands: 10,
+      timedCommands: 9,
+      gpuP50Ms: 0.1234,
+      gpuP95Ms: 0.456,
+      gpuP99Ms: 0.789,
+      contentBytes: 0,
+      overlayBytes: 1024,
+      textBytes: 3072,
+      atlasBytes: 0,
+      capacityBytes: 1048576,
+      growths: 0,
+    };
+    let renderer: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <AppThemeProvider mode="dark">
+          <PerformanceReadout
+            sample={{ ...sample, intervalMs: 2000, metal }}
+            android={false}
+            landscape={false}
+          />
+        </AppThemeProvider>
+      );
+    });
+    const text = renderer!.root
+      .findAllByType(Text)
+      .map((node) => node.props.children);
+    expect(text.slice(-3)).toEqual([
+      'GPU ms   p50 0.123   p95 0.456   p99 0.789',
+      'Writes 2.0 KiB/s   Pool 1.00 MiB   Grows 0',
+      'Plot 0 B   Cross 1.0 KiB   Text 3.0 KiB   Atlas 0 B',
+    ]);
+    act(() => renderer!.unmount());
+  });
+
   it('retains the four iOS metrics', () => {
     let renderer: ReactTestRenderer;
     act(() => {

@@ -18,6 +18,19 @@ namespace {
 constexpr double kFallbackPaneTopScaleMargin = 0.1;
 constexpr double kFallbackPaneBottomScaleMargin = 0.0;
 
+std::vector<int> CalendarOffsets(const TradingCalendarConfig& calendar) {
+  std::vector<int> offsets;
+  if (calendar.configured) {
+    for (const auto& transition : calendar.transitions) {
+      if (std::find(offsets.begin(), offsets.end(),
+                    transition.offset_seconds) == offsets.end()) {
+        offsets.push_back(transition.offset_seconds);
+      }
+    }
+  }
+  return offsets;
+}
+
 }  // namespace
 
 void ChartEngine::SetConfig(const ChartConfig& config) {
@@ -40,6 +53,8 @@ void ChartEngine::SetConfigLocked(ChartConfig normalized_config,
           normalized_config.resolution.fixed_duration_ms ||
       config_.logical_spacing != normalized_config.logical_spacing;
   mutation.ContentChanged();
+  calendar_offsets_ =
+      CalendarOffsets(normalized_config.trade_aggregation.calendar);
   config_ = std::move(normalized_config);
   if (!panes_.empty()) {
     PaneConfig& main_pane = panes_[internal::kMainPaneIndex];
@@ -62,6 +77,7 @@ void ChartEngine::SetTradingCalendar(const TradingCalendarConfig& calendar) {
       internal::NormalizeTradingCalendar(calendar);
   MutationScope mutation(*this);
   mutation.ContentChanged();
+  calendar_offsets_ = CalendarOffsets(normalized);
   config_.trade_aggregation.calendar = std::move(normalized);
 }
 

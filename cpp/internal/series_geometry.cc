@@ -31,11 +31,11 @@ constexpr int kRoundHalfCircleSegments = 8;
 // Three segment quads plus two semicircles (core triangle + fringe quad
 // per wedge). Also covers a segment with a join and one endpoint cap.
 constexpr size_t kRoundedLineQuadsPerSample = 3 + 3 * kRoundHalfCircleSegments;
-constexpr size_t kAreaQuadsPerSample = kLineQuadsPerSample + 1;
 constexpr size_t kRoundedCandlestickQuadsPerSample = 11;
 constexpr size_t kRoundedHollowCandlestickQuadsPerSample = 22;
 constexpr float kBarTickSlotRatio = 0.45f;
 constexpr float kLineMiterLimit = 4.0f;
+static_assert(kLineMiterLimit < kStrokeSegmentTag);
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kHalfTurn = kPi;
 constexpr float kQuarterTurn = kPi / 2.0f;
@@ -343,11 +343,37 @@ void AppendColoredTriangle(const SeriesGeometryInput& input,
       LineVertex(input, third, third_transparent ? 0.0f : 1.0f));
 }
 
+// Every continuous path, including all its dashes, shares one batch.
+// Color mode 0 is solid, 1 is a vertical gradient and 2 splits at baseline Y.
+void CommitStroke(const SeriesGeometryInput& input, GeometryBuffer* geometry,
+                  size_t first) {
+  if (!geometry) {
+    return;
+  }
+  const auto& config = input.config;
+  const bool split = config.series_type == SeriesType::kBaseline;
+  const bool gradient = !split && config.line_gradient_enabled;
+  const Color top = split ? config.baseline.top_line
+                          : (gradient ? config.line_gradient_top : config.line);
+  const Color bottom =
+      split ? config.baseline.bottom_line
+            : (gradient ? config.line_gradient_bottom : config.line);
+  geometry->CommitInstances(
+      PrimitiveKind::kStroke, first, {top.r, top.g, top.b, top.a},
+      {bottom.r, bottom.g, bottom.b, bottom.a},
+      {input.plot.left, input.plot.top, input.plot.right, input.plot.bottom},
+      {config.line_width * 0.5f,
+       std::max(kMinimumDisplayScale, config.display_scale),
+       split ? 2.0f : (gradient ? 1.0f : 0.0f),
+       split ? BaselineY(input) : 0.0f});
+}
+
 class LineStrokeBuilder {
  public:
   LineStrokeBuilder(const SeriesGeometryInput& input,
-                    std::vector<float>& vertices)
+                    std::vector<float>& vertices, bool analytic)
       : input_(input),
+        analytic_(analytic),
         vertices_(vertices),
         half_width_(input.config.line_width / 2.0f),
         fringe_(std::max(kMinimumDisplayScale, input.config.display_scale)) {}
@@ -396,11 +422,30 @@ class LineStrokeBuilder {
            std::abs(first.y - second.y) <= kPositionEpsilon;
   }
 
+  // Segment: endpoints, normal, (cap flag, tag).
+  // Arc: center, first ray, shared ray, last ray. Repeating the last ray
+  // makes the second triangle degenerate for a lone sector.
+  void Record(Vector2 a, Vector2 b, Vector2 u, Vector2 v) {
+    const std::array<float, PrimitiveStride(PrimitiveKind::kStroke)> item = {
+        a.x, a.y, b.x, b.y, u.x, u.y, v.x, v.y};
+    vertices_.insert(vertices_.end(), item.begin(), item.end());
+  }
+
   void EmitSegment(const LinePoint& start, const LinePoint& end,
                    Vector2 direction, bool start_cap, bool end_cap) {
     const Vector2 start_point{start.x, start.y};
     const Vector2 end_point{end.x, end.y};
     const Vector2 normal = Normal(direction);
+    if (analytic_) {
+      Record(start_point, end_point, normal, {0, kStrokeSegmentTag});
+      if (start_cap) {
+        EmitCap(start_point, normal, Multiply(direction, -1.0f));
+      }
+      if (end_cap) {
+        EmitCap(end_point, Multiply(normal, -1.0f), direction);
+      }
+      return;
+    }
     const Vector2 inner = Multiply(normal, half_width_);
     const Vector2 outer = Multiply(normal, half_width_ + fringe_);
     const Vector2 start_inner_left = Add(start_point, inner);
@@ -451,6 +496,39 @@ class LineStrokeBuilder {
     }
   }
 
+  void EmitCap(Vector2 point, Vector2 normal, Vector2 outward) {
+    if (input_.rounded) {
+      EmitRoundArc(point, normal, Multiply(normal, -1.0f), kPi);
+    } else {
+      Record(point, Add(point, Multiply(outward, fringe_)), normal,
+             {1, kStrokeSegmentTag});
+    }
+  }
+
+  void EmitSector(Vector2 center, Vector2 a, Vector2 b) {
+    if (analytic_) {
+      Record(center, a, b, b);
+      return;
+    }
+    const Vector2 core_a = Add(center, Multiply(a, half_width_));
+    const Vector2 core_b = Add(center, Multiply(b, half_width_));
+    const Vector2 outer_a = Add(center, Multiply(a, half_width_ + fringe_));
+    const Vector2 outer_b = Add(center, Multiply(b, half_width_ + fringe_));
+    AppendColoredTriangle(input_, vertices_, center, core_a, core_b);
+    AppendColoredQuad(
+        input_, vertices_,
+        ColoredQuad{{outer_a, outer_b, core_b, core_a}, {true, true}});
+  }
+
+  void EmitSectorPair(Vector2 center, Vector2 a, Vector2 middle, Vector2 b) {
+    if (analytic_) {
+      Record(center, a, middle, b);
+    } else {
+      EmitSector(center, a, middle);
+      EmitSector(center, middle, b);
+    }
+  }
+
   void EmitRoundArc(Vector2 center, Vector2 start, Vector2 end, float sweep) {
     const int segments =
         std::clamp(static_cast<int>(std::ceil(std::abs(sweep) / kPi *
@@ -459,25 +537,20 @@ class LineStrokeBuilder {
     const float step = sweep / static_cast<float>(segments);
     const float cosine = std::cos(step);
     const float sine = std::sin(step);
-    Vector2 previous_core = Add(center, Multiply(start, half_width_));
-    Vector2 previous_fringe =
-        Add(center, Multiply(start, half_width_ + fringe_));
-    for (int index = 1; index <= segments; ++index) {
-      // Use the exact final normal to meet the next segment without a seam.
-      const Vector2 next = index == segments
-                               ? end
-                               : Vector2{start.x * cosine - start.y * sine,
-                                         start.x * sine + start.y * cosine};
-      const Vector2 core = Add(center, Multiply(next, half_width_));
-      const Vector2 fringe = Add(center, Multiply(next, half_width_ + fringe_));
-      AppendColoredTriangle(input_, vertices_, center, previous_core, core);
-      AppendColoredQuad(
-          input_, vertices_,
-          ColoredQuad{{previous_fringe, fringe, core, previous_core},
-                      {true, true}});
+    const auto rotate = [cosine, sine](Vector2 ray) {
+      return Vector2{ray.x * cosine - ray.y * sine,
+                     ray.x * sine + ray.y * cosine};
+    };
+    // Keep the same incremental rotations and exact final normal as the
+    // original sector fan, including the odd tail.
+    for (int index = 2; index <= segments; index += 2) {
+      const Vector2 middle = rotate(start);
+      const Vector2 next = index == segments ? end : rotate(middle);
+      EmitSectorPair(center, start, middle, next);
       start = next;
-      previous_core = core;
-      previous_fringe = fringe;
+    }
+    if (segments % 2 != 0) {
+      EmitSector(center, start, end);
     }
   }
 
@@ -497,17 +570,8 @@ class LineStrokeBuilder {
                    std::atan2(turn, Dot(incoming, outgoing)));
       return;
     }
-    const Vector2 previous_core =
-        Add(center, Multiply(incoming_normal, half_width_ * outer_sign));
-    const Vector2 next_core =
-        Add(center, Multiply(outgoing_normal, half_width_ * outer_sign));
-    const Vector2 previous_fringe =
-        Add(center,
-            Multiply(incoming_normal, (half_width_ + fringe_) * outer_sign));
-    const Vector2 next_fringe =
-        Add(center,
-            Multiply(outgoing_normal, (half_width_ + fringe_) * outer_sign));
-
+    const Vector2 from = Multiply(incoming_normal, outer_sign);
+    const Vector2 to = Multiply(outgoing_normal, outer_sign);
     const Vector2 miter = Normalize(Add(incoming_normal, outgoing_normal));
     const float denominator = std::abs(Dot(miter, outgoing_normal));
     const float miter_scale = denominator > kMiterDenominatorEpsilon
@@ -515,56 +579,22 @@ class LineStrokeBuilder {
                                   : std::numeric_limits<float>::infinity();
     if (Length(miter) > kVectorLengthEpsilon &&
         miter_scale <= kLineMiterLimit) {
-      const Vector2 miter_core =
-          Add(center, Multiply(miter, half_width_ * miter_scale * outer_sign));
-      const Vector2 miter_fringe = Add(
-          center,
-          Multiply(miter, (half_width_ + fringe_) * miter_scale * outer_sign));
-      AppendColoredTriangle(input_, vertices_, center, previous_core,
-                            miter_core);
-      AppendColoredTriangle(input_, vertices_, center, miter_core, next_core);
-      AppendColoredQuad(input_, vertices_,
-                        ColoredQuad{{previous_fringe, miter_fringe, miter_core,
-                                     previous_core},
-                                    {true, true}});
-      AppendColoredQuad(
-          input_, vertices_,
-          ColoredQuad{{miter_fringe, next_fringe, next_core, miter_core},
-                      {true, true}});
+      const Vector2 tip = Multiply(miter, miter_scale * outer_sign);
+      EmitSectorPair(center, from, tip, to);
     } else {
-      AppendColoredTriangle(input_, vertices_, center, previous_core,
-                            next_core);
-      AppendColoredQuad(
-          input_, vertices_,
-          ColoredQuad{{previous_fringe, next_fringe, next_core, previous_core},
-                      {true, true}});
+      EmitSector(center, from, to);
     }
 
     // The inside edges of consecutive fixed-width segment quads overlap for
     // ordinary turns. At near-180-degree reversals they can separate, so fill
     // that small bevel explicitly without changing either segment's width.
     if (Dot(incoming, outgoing) < kNearReversalDotThreshold) {
-      const float inner_sign = -outer_sign;
-      const Vector2 previous_inner =
-          Add(center, Multiply(incoming_normal, half_width_ * inner_sign));
-      const Vector2 next_inner =
-          Add(center, Multiply(outgoing_normal, half_width_ * inner_sign));
-      const Vector2 previous_inner_fringe =
-          Add(center,
-              Multiply(incoming_normal, (half_width_ + fringe_) * inner_sign));
-      const Vector2 next_inner_fringe =
-          Add(center,
-              Multiply(outgoing_normal, (half_width_ + fringe_) * inner_sign));
-      AppendColoredTriangle(input_, vertices_, center, previous_inner,
-                            next_inner);
-      AppendColoredQuad(input_, vertices_,
-                        ColoredQuad{{previous_inner_fringe, next_inner_fringe,
-                                     next_inner, previous_inner},
-                                    {true, true}});
+      EmitSector(center, Multiply(from, -1.0f), Multiply(to, -1.0f));
     }
   }
 
   const SeriesGeometryInput& input_;
+  bool analytic_;
   std::vector<float>& vertices_;
   float half_width_ = 1.0f;
   float fringe_ = 1.0f;
@@ -590,8 +620,8 @@ LinePoint InterpolateLinePoint(const LinePoint& first, const LinePoint& second,
 class DashedLineStrokeBuilder {
  public:
   DashedLineStrokeBuilder(const SeriesGeometryInput& input,
-                          std::vector<float>& vertices)
-      : stroke_(input, vertices),
+                          std::vector<float>& vertices, bool analytic)
+      : stroke_(input, vertices, analytic),
         dash_(kDashLength *
               std::max(input.config.display_scale, kMinimumDisplayScale)),
         gap_(kDashGap *
@@ -682,6 +712,9 @@ class DashedLineCapacityBuilder {
       const float step = std::min(remaining_, length - consumed);
       if (drawing_) {
         ++drawn_step_count_;
+        if (remaining_ == dash_) {
+          ++dash_count_;
+        }
       }
       consumed += step;
       remaining_ -= step;
@@ -699,6 +732,7 @@ class DashedLineCapacityBuilder {
     remaining_ = dash_;
   }
 
+  size_t DashCount() const { return dash_count_; }
   size_t DrawnStepCount() const { return drawn_step_count_; }
   size_t PointCount() const { return point_count_; }
 
@@ -707,22 +741,20 @@ class DashedLineCapacityBuilder {
   float gap_ = kDashGap;
   float remaining_ = kDashLength;
   LinePoint previous_;
+  size_t dash_count_ = 0;
   size_t drawn_step_count_ = 0;
   size_t point_count_ = 0;
   bool has_previous_ = false;
   bool drawing_ = true;
 };
 
-size_t SampleStride(const SeriesGeometryInput& input) {
-  const size_t visible_count = input.end_index - input.first_index;
-  return std::max<size_t>(
-      1, (visible_count + kMaxVisibleSamples - 1) / kMaxVisibleSamples);
-}
-
-size_t SampleCount(const SeriesGeometryInput& input) {
-  const size_t visible_count = input.end_index - input.first_index;
-  const size_t stride = SampleStride(input);
-  return (visible_count + stride - 1) / stride;
+// Two sectors fit in one instance. A sharp join uses one strip for the
+// miter and at most one more for the inside bevel near a reversal.
+size_t StrokeRecords(size_t segments, size_t runs, bool rounded) {
+  constexpr size_t kHalfCircleRecords = (kRoundHalfCircleSegments + 1) / 2;
+  const size_t cap = rounded ? kHalfCircleRecords : 1;
+  const size_t join = rounded ? kHalfCircleRecords : 2;
+  return segments + (segments - runs) * join + 2 * runs * cap;
 }
 
 double XDomainUnit(const SeriesGeometryInput& input) {
@@ -768,12 +800,22 @@ float ProjectY(const SeriesGeometryInput& input, double value) {
              input.plot.Height();
 }
 
-template <typename Callback>
+template <bool sar = false, typename Callback>
 void VisitVisibleSamples(const SeriesGeometryInput& input,
                          Callback&& callback) {
-  const size_t stride = SampleStride(input);
-  const double fallback_slot_domain =
-      XDomainUnit(input) * static_cast<double>(stride);
+  struct Point {
+    size_t index;
+    float x;
+  };
+  const size_t count = input.end_index - input.first_index;
+  // SAR points have independent reversal markers. Keep their original
+  // sampling instead of reducing them using OHLC extrema.
+  const size_t stride =
+      sar ? std::max<size_t>(
+                1, (count + kMaxVisibleSamples - 1) / kMaxVisibleSamples)
+          : 1;
+  const bool dense = !sar && count > ColumnSampleLimit(input.plot.Width());
+  const double fallback_slot_domain = XDomainUnit(input);
   // Seed the monotonic logical-reference cursor with a single binary search;
   // afterwards CandleX advances it linearly.
   std::vector<Candle>::const_iterator hint = input.candles.begin();
@@ -789,27 +831,23 @@ void VisitVisibleSamples(const SeriesGeometryInput& input,
                : input.logical_reference->begin();
   }
 
-  for (size_t index = input.first_index; index < input.end_index;
-       index += stride) {
+  const auto emit = [&](Point point) {
+    const size_t index = point.index;
     const Candle& candle = input.candles[index];
-    const double candle_x = CandleX(input, index, hint);
-    if (!std::isfinite(candle_x)) {
-      continue;
-    }
     double slot_domain = fallback_slot_domain;
     if (!input.config.logical_spacing) {
       bool has_local_spacing = false;
-      if (index >= stride) {
+      if (index > 0) {
         const double previous_spacing =
-            candle.timestamp - input.candles[index - stride].timestamp;
+            candle.timestamp - input.candles[index - 1].timestamp;
         if (previous_spacing > 0.0) {
           slot_domain = previous_spacing;
           has_local_spacing = true;
         }
       }
-      if (index + stride < input.candles.size()) {
+      if (index + 1 < input.candles.size()) {
         const double next_spacing =
-            input.candles[index + stride].timestamp - candle.timestamp;
+            input.candles[index + 1].timestamp - candle.timestamp;
         if (next_spacing > 0.0) {
           slot_domain = has_local_spacing ? std::min(slot_domain, next_spacing)
                                           : next_spacing;
@@ -823,16 +861,54 @@ void VisitVisibleSamples(const SeriesGeometryInput& input,
         input.plot.Width();
     callback(SeriesSample{
         candle,
-        ProjectX(input, candle_x),
+        point.x,
         slot_width,
         ProjectY(input, candle.open),
         ProjectY(input, candle.high),
         ProjectY(input, candle.low),
         ProjectY(input, candle.close),
     });
+  };
+  PixelColumn<Point> column;
+  for (size_t index = input.first_index; index < input.end_index;
+       index += stride) {
+    const double domain = CandleX(input, index, hint);
+    if (!std::isfinite(domain)) {
+      continue;
+    }
+    const Point point{index, ProjectX(input, domain)};
+    if (dense) {
+      const Candle& candle = input.candles[index];
+      column.Add(point, candle.low, candle.high, emit);
+    } else {
+      emit(point);
+    }
   }
+  column.Flush(emit);
 }
 
+// The SDF evaluates the same corner chords as the fallback fan. Keep the
+// untrimmed height for a one-pixel body touching the bottom of the plot.
+void AppendSdfCandle(const SeriesGeometryInput& input,
+                     std::vector<float>& vertices, Rect wick, Rect body,
+                     bool up, float inset, bool split) {
+  const float radius = std::min(
+      {input.config.candle_radius, body.Width() * 0.5f, body.Height() * 0.5f});
+  const float segments = radius > 0 ? static_cast<float>(RoundedCornerSegments(
+                                          radius, input.config.display_scale))
+                                    : 0.0f;
+  constexpr size_t kStride = PrimitiveStride(PrimitiveKind::kSdfCandle);
+  const std::array<float, kStride> record = {
+      wick.left,  wick.top,
+      wick.right, wick.bottom,
+      body.left,  up ? body.bottom : body.top,
+      body.right, up ? body.top : body.bottom,
+      radius,     segments,
+      inset,      split ? 1.0f : 0.0f};
+  vertices.insert(vertices.end(), record.begin(), record.end());
+}
+
+template <PrimitiveKind kind>
 void AppendCandlestickGeometry(const SeriesGeometryInput& input,
                                std::vector<float>& vertices) {
   VisitVisibleSamples(input, [&](const SeriesSample& sample) {
@@ -850,9 +926,8 @@ void AppendCandlestickGeometry(const SeriesGeometryInput& input,
       return;
     }
 
-    const Color color = sample.candle.close >= sample.candle.open
-                            ? input.config.up
-                            : input.config.down;
+    const bool up = sample.candle.close >= sample.candle.open;
+    const Color& color = up ? input.config.up : input.config.down;
     const float wick_top =
         std::clamp(sample.high_y, input.plot.top, input.plot.bottom);
     const float wick_bottom =
@@ -860,8 +935,8 @@ void AppendCandlestickGeometry(const SeriesGeometryInput& input,
     const float half_wick_width = wick_width / 2.0f;
     const float visible_wick_bottom =
         std::max(wick_bottom, wick_top + kMinimumCandlePixelHeight);
-    AppendQuad(vertices, sample.x - half_wick_width, wick_top,
-               sample.x + half_wick_width, visible_wick_bottom, color);
+    const float wick_left = sample.x - half_wick_width;
+    const float wick_right = sample.x + half_wick_width;
 
     float body_top = std::clamp(std::min(sample.open_y, sample.close_y),
                                 input.plot.top, input.plot.bottom);
@@ -870,20 +945,56 @@ void AppendCandlestickGeometry(const SeriesGeometryInput& input,
     if (body_bottom - body_top < kMinimumCandlePixelHeight) {
       body_bottom = body_top + kMinimumCandlePixelHeight;
     }
+    // At minimum width the opaque wick already covers the entire body.
+    const bool covered =
+        static_cast<float>(input.end_index - input.first_index) >=
+            input.plot.Width() &&
+        color.a == 1.0f && body_width <= wick_width && body_top >= wick_top &&
+        body_bottom <= visible_wick_bottom;
     const float body_left =
         std::max(input.plot.left, sample.x - half_body_width);
     const float body_right =
         std::min(input.plot.right, sample.x + half_body_width);
-    if (input.config.candle_radius > 0.0f) {
-      AppendRoundedRect(vertices, body_left, body_top, body_right, body_bottom,
-                        input.config.candle_radius, input.plot,
-                        input.config.display_scale, color);
+    if constexpr (kind == PrimitiveKind::kSdfCandle) {
+      AppendSdfCandle(
+          input, vertices,
+          {wick_left, wick_top, wick_right, visible_wick_bottom},
+          {body_left, body_top,
+           covered ? body_left : std::max(body_left, body_right), body_bottom},
+          up, 0, false);
+    } else if constexpr (kind == PrimitiveKind::kCandle) {
+      // Keep the projected open/close order even for dojis and clipped bodies.
+      // A zero-width body omits its pixels without discarding the wick.
+      constexpr size_t kStride = PrimitiveStride(PrimitiveKind::kCandle);
+      const std::array<float, kStride> record = {
+          wick_left,
+          wick_top,
+          wick_right,
+          visible_wick_bottom,
+          body_left,
+          up ? body_bottom : body_top,
+          covered || body_right <= body_left ? body_left : body_right,
+          up ? body_top : body_bottom};
+      vertices.insert(vertices.end(), record.begin(), record.end());
     } else {
-      AppendQuad(vertices, body_left, body_top, body_right, body_bottom, color);
+      AppendQuad(vertices, wick_left, wick_top, wick_right, visible_wick_bottom,
+                 color);
+      if (covered) {
+        return;
+      }
+      if (input.config.candle_radius > 0.0f) {
+        AppendRoundedRect(vertices, body_left, body_top, body_right,
+                          body_bottom, input.config.candle_radius, input.plot,
+                          input.config.display_scale, color);
+      } else {
+        AppendQuad(vertices, body_left, body_top, body_right, body_bottom,
+                   color);
+      }
     }
   });
 }
 
+template <bool instances>
 void AppendHollowCandlestickGeometry(const SeriesGeometryInput& input,
                                      std::vector<float>& vertices) {
   VisitVisibleSamples(input, [&](const SeriesSample& sample) {
@@ -921,9 +1032,28 @@ void AppendHollowCandlestickGeometry(const SeriesGeometryInput& input,
     }
 
     const float half_wick_width = wick_width / 2.0f;
+    const float visible_body_width = body_right - body_left;
+    const float visible_body_height = body_bottom - body_top;
+    const float minimum_outline_extent = wick_width * kOutlineThicknessCount;
+    const bool outline_fits = visible_body_width > minimum_outline_extent &&
+                              visible_body_height > minimum_outline_extent;
+    const float visible_wick_bottom =
+        std::max(wick_bottom, wick_top + kMinimumCandlePixelHeight);
+    if constexpr (instances) {
+      const float left = std::clamp(sample.x - half_wick_width, input.plot.left,
+                                    input.plot.right);
+      const float right = std::clamp(sample.x + half_wick_width,
+                                     input.plot.left, input.plot.right);
+      const float bottom =
+          is_up ? wick_bottom
+                : std::min(visible_wick_bottom, input.plot.bottom);
+      AppendSdfCandle(
+          input, vertices, {left, wick_top, right, bottom},
+          {body_left, body_top, std::max(body_left, body_right), body_bottom},
+          is_up, is_up && outline_fits ? wick_width : 0.0f, is_up);
+      return;
+    }
     if (!is_up) {
-      const float visible_wick_bottom =
-          std::max(wick_bottom, wick_top + kMinimumCandlePixelHeight);
       AppendClippedQuad(vertices, sample.x - half_wick_width, wick_top,
                         sample.x + half_wick_width, visible_wick_bottom,
                         input.plot, color);
@@ -944,11 +1074,6 @@ void AppendHollowCandlestickGeometry(const SeriesGeometryInput& input,
                       sample.x + half_wick_width, wick_bottom, input.plot,
                       color);
 
-    const float visible_body_width = body_right - body_left;
-    const float visible_body_height = body_bottom - body_top;
-    const float minimum_outline_extent = wick_width * kOutlineThicknessCount;
-    const bool outline_fits = visible_body_width > minimum_outline_extent &&
-                              visible_body_height > minimum_outline_extent;
     if (!outline_fits) {
       if (input.config.candle_radius > 0.0f) {
         AppendRoundedRect(vertices, body_left, body_top, body_right,
@@ -981,7 +1106,7 @@ void AppendHollowCandlestickGeometry(const SeriesGeometryInput& input,
 }
 
 void AppendBarGeometry(const SeriesGeometryInput& input,
-                       std::vector<float>& vertices) {
+                       RectWriter& rectangles) {
   const float line_width = input.config.bar_line_width;
   const float half_line_width = line_width / 2.0f;
   VisitVisibleSamples(input, [&](const SeriesSample& sample) {
@@ -990,9 +1115,7 @@ void AppendBarGeometry(const SeriesGeometryInput& input,
       return;
     }
 
-    const Color color = sample.candle.close >= sample.candle.open
-                            ? input.config.up
-                            : input.config.down;
+    const size_t color = sample.candle.close >= sample.candle.open ? 0 : 1;
     float vertical_top = std::min(sample.high_y, sample.low_y);
     float vertical_bottom = std::max(sample.high_y, sample.low_y);
     if (vertical_bottom - vertical_top < line_width) {
@@ -1001,127 +1124,168 @@ void AppendBarGeometry(const SeriesGeometryInput& input,
       vertical_bottom = center + half_line_width;
     }
 
-    AppendClippedQuad(vertices, sample.x - half_line_width, vertical_top,
-                      sample.x + half_line_width, vertical_bottom, input.plot,
-                      color);
-    AppendClippedQuad(vertices, sample.x - tick_length,
-                      sample.open_y - half_line_width, sample.x,
-                      sample.open_y + half_line_width, input.plot, color);
-    AppendClippedQuad(vertices, sample.x, sample.close_y - half_line_width,
-                      sample.x + tick_length, sample.close_y + half_line_width,
-                      input.plot, color);
+    rectangles.AppendClipped(sample.x - half_line_width, vertical_top,
+                             sample.x + half_line_width, vertical_bottom,
+                             input.plot, color);
+    rectangles.AppendClipped(
+        sample.x - tick_length, sample.open_y - half_line_width, sample.x,
+        sample.open_y + half_line_width, input.plot, color);
+    rectangles.AppendClipped(
+        sample.x, sample.close_y - half_line_width, sample.x + tick_length,
+        sample.close_y + half_line_width, input.plot, color);
   });
 }
 
-Color AreaFillColorAtY(const SeriesGeometryInput& input, float y) {
-  const float height = input.plot.Height();
-  if (!(height > 0.0f)) {
-    return input.config.area_fill_bottom;
-  }
-  const float amount = std::clamp((y - input.plot.top) / height, 0.0f, 1.0f);
-  return InterpolateColor(input.config.area_fill_top,
-                          input.config.area_fill_bottom, amount);
-}
-
-class AreaFillBuilder {
- public:
-  AreaFillBuilder(const SeriesGeometryInput& input,
-                  std::vector<float>& vertices)
-      : input_(input), vertices_(vertices) {}
-
-  void AddPoint(const LinePoint& point) {
-    if (!has_previous_) {
-      previous_ = point;
-      has_previous_ = true;
-      return;
-    }
-    if (previous_.x == point.x && previous_.y == point.y) {
-      previous_ = point;
-      return;
-    }
-    const ColoredVertex previous_top{previous_.x, previous_.y,
-                                     AreaFillColorAtY(input_, previous_.y)};
-    const ColoredVertex current_top{point.x, point.y,
-                                    AreaFillColorAtY(input_, point.y)};
-    const ColoredVertex current_bottom{point.x, input_.plot.bottom,
-                                       input_.config.area_fill_bottom};
-    const ColoredVertex previous_bottom{previous_.x, input_.plot.bottom,
-                                        input_.config.area_fill_bottom};
-    AppendClippedTriangle(vertices_, previous_top, current_top, current_bottom,
-                          input_.plot);
-    AppendClippedTriangle(vertices_, previous_top, current_bottom,
-                          previous_bottom, input_.plot);
-    previous_ = point;
-  }
-
-  void Finish() { has_previous_ = false; }
-
- private:
-  const SeriesGeometryInput& input_;
-  std::vector<float>& vertices_;
-  LinePoint previous_;
-  bool has_previous_ = false;
+// A fill joins two columns. Keep the CPU clipper at the boundary: clipping
+// the columns separately would change the diagonal and gradient interpolation.
+struct FillColumn {
+  float x;
+  float curve;
+  float edge;
 };
 
-class BaselineFillBuilder {
+enum class FillMode : std::uint8_t { kArea, kAbove, kBelow, kBand };
+
+struct FillStyle {
+  Color first;
+  Color second;
+  float start;
+  float end;
+};
+
+class FillPathBuilder {
  public:
-  BaselineFillBuilder(const SeriesGeometryInput& input,
-                      std::vector<float>& vertices)
-      : input_(input), vertices_(vertices), base_y_(BaselineY(input)) {}
+  FillPathBuilder(const SeriesGeometryInput& input,
+                  std::vector<float>& vertices, GeometryBuffer* instances,
+                  const SeriesConfig* band = nullptr)
+      : input_(input),
+        vertices_(vertices),
+        instances_(instances),
+        band_(band),
+        baseline_(!band && input.config.series_type == SeriesType::kBaseline),
+        base_(baseline_ ? BaselineY(input) : input.plot.bottom),
+        edge_(std::clamp(base_, input.plot.top, input.plot.bottom)),
+        first_(vertices.size()) {}
 
   void AddPoint(const LinePoint& point) {
+    FillColumn next{point.x, point.y, edge_};
+    if (band_) {
+      const Candle& candle = input_.candles[point.index];
+      next.curve = ProjectY(input_, candle.high);
+      next.edge = ProjectY(input_, candle.low);
+    }
     if (has_previous_) {
-      const bool crosses = (previous_.y < base_y_ && point.y > base_y_) ||
-                           (previous_.y > base_y_ && point.y < base_y_);
-      if (crosses) {
-        const float fraction =
-            (base_y_ - previous_.y) / (point.y - previous_.y);
-        LinePoint crossing = InterpolateLinePoint(previous_, point, fraction);
-        crossing.y = base_y_;
-        AppendSegment(previous_, crossing);
-        AppendSegment(crossing, point);
-      } else {
-        AppendSegment(previous_, point);
+      if (baseline_) {
+        AppendBaseline(previous_, next);
+      } else if (band_ || previous_.x != next.x ||
+                 previous_.curve != next.curve) {
+        Append(previous_, next, band_ ? FillMode::kBand : FillMode::kArea);
       }
     }
-    previous_ = point;
+    previous_ = next;
     has_previous_ = true;
   }
 
+  // Gaps disconnect spans without breaking a run of the same style.
   void Finish() { has_previous_ = false; }
 
- private:
-  Color FillColor(float y, bool top) const {
-    const BaselineConfig& style = input_.config.baseline;
-    const float start = top ? input_.plot.top : base_y_;
-    const float end = top ? base_y_ : input_.plot.bottom;
-    const float fraction = end > start ? (y - start) / (end - start) : 0.0f;
-    return InterpolateColor(
-        top ? style.top_fill_top : style.bottom_fill_top,
-        top ? style.top_fill_bottom : style.bottom_fill_bottom, fraction);
-  }
-
-  void AppendSegment(const LinePoint& first, const LinePoint& second) {
-    if (first.y == base_y_ && second.y == base_y_) {
+  void Flush() {
+    if (!instances_ || first_ == vertices_.size()) {
       return;
     }
-    const bool top = first.y < base_y_ || second.y < base_y_;
-    const ColoredVertex a{first.x, first.y, FillColor(first.y, top)};
-    const ColoredVertex b{second.x, second.y, FillColor(second.y, top)};
-    // Clip the fill boundary before tessellation to avoid loss of precision
-    // when a fixed-price base is very far outside the visible scale. Gradient
-    // evaluation still uses the actual projected base, not this clipped edge.
-    const float edge = std::clamp(base_y_, input_.plot.top, input_.plot.bottom);
-    const ColoredVertex c{second.x, edge, FillColor(edge, top)};
-    const ColoredVertex d{first.x, edge, FillColor(edge, top)};
-    AppendClippedTriangle(vertices_, a, b, c, input_.plot);
-    AppendClippedTriangle(vertices_, a, c, d, input_.plot);
+    const auto style = Style(mode_);
+    const auto rgba = [](Color c) { return DrawParams{c.r, c.g, c.b, c.a}; };
+    instances_->CommitInstances(
+        PrimitiveKind::kFillSpan, first_, rgba(style.first), rgba(style.second),
+        {style.start, style.end, band_ ? 1.0f : 0.0f, 0});
+    first_ = vertices_.size();
+  }
+
+ private:
+  FillStyle Style(FillMode mode) const {
+    const auto& config = input_.config;
+    const auto& base = config.baseline;
+    if (mode == FillMode::kBand) {
+      return {band_->boll_fill_top, band_->boll_fill_bottom, 0, 1};
+    }
+    if (mode == FillMode::kAbove) {
+      return {base.top_fill_top, base.top_fill_bottom, input_.plot.top, base_};
+    }
+    if (mode == FillMode::kBelow) {
+      return {base.bottom_fill_top, base.bottom_fill_bottom, base_,
+              input_.plot.bottom};
+    }
+    return {config.area_fill_top, config.area_fill_bottom, input_.plot.top,
+            input_.plot.bottom};
+  }
+
+  void AppendBaseline(FillColumn a, FillColumn b) {
+    if (a.curve == base_ && b.curve == base_) {
+      return;
+    }
+    const bool above = a.curve < base_ || b.curve < base_;
+    const bool below = a.curve > base_ || b.curve > base_;
+    if (above && below) {
+      const float t = (base_ - a.curve) / (b.curve - a.curve);
+      const FillColumn crossing{a.x + (b.x - a.x) * t, base_, edge_};
+      Append(a, crossing,
+             a.curve < base_ ? FillMode::kAbove : FillMode::kBelow);
+      Append(crossing, b,
+             b.curve < base_ ? FillMode::kAbove : FillMode::kBelow);
+      return;
+    }
+    Append(a, b, above ? FillMode::kAbove : FillMode::kBelow);
+  }
+
+  void Append(FillColumn a, FillColumn b, FillMode mode) {
+    const auto& plot = input_.plot;
+    const auto inside = [&](FillColumn c) {
+      return c.x >= plot.left && c.x <= plot.right && c.curve >= plot.top &&
+             c.curve <= plot.bottom && c.edge >= plot.top &&
+             c.edge <= plot.bottom;
+    };
+    if (instances_ && inside(a) && inside(b)) {
+      if (mode != mode_) {
+        Flush();
+        mode_ = mode;
+      }
+      vertices_.insert(vertices_.end(),
+                       {a.x, a.curve, a.edge, b.x, b.curve, b.edge});
+      return;
+    }
+    Flush();
+    const auto style = Style(mode);
+    const auto vertex = [&](FillColumn c, bool edge) {
+      const float y = edge ? c.edge : c.curve;
+      if (band_ || (mode == FillMode::kArea && edge)) {
+        return ColoredVertex{c.x, y, edge ? style.second : style.first};
+      }
+      float t = style.end > style.start
+                    ? (y - style.start) / (style.end - style.start)
+                    : 0.0f;
+      if (mode == FillMode::kArea) {
+        t = std::clamp(t, 0.0f, 1.0f);
+      }
+      return ColoredVertex{c.x, y,
+                           InterpolateColor(style.first, style.second, t)};
+    };
+    const auto start = vertex(a, false);
+    const auto end = vertex(b, true);
+    AppendClippedTriangle(vertices_, start, vertex(b, false), end, plot);
+    AppendClippedTriangle(vertices_, start, end, vertex(a, true), plot);
+    first_ = vertices_.size();
   }
 
   const SeriesGeometryInput& input_;
   std::vector<float>& vertices_;
-  float base_y_;
-  LinePoint previous_;
+  GeometryBuffer* instances_;
+  const SeriesConfig* band_;
+  bool baseline_;
+  float base_;
+  float edge_;
+  size_t first_;
+  FillMode mode_ = FillMode::kArea;
+  FillColumn previous_{};
   bool has_previous_ = false;
 };
 
@@ -1220,82 +1384,88 @@ void AppendLinePath(const SeriesGeometryInput& input, Builder& builder,
   builder.Finish();
 }
 
-class BollPathBuilder {
- public:
-  BollPathBuilder(const SeriesGeometryInput& input, const SeriesConfig& series,
-                  bool fill, std::vector<float>& vertices)
-      : input_(input),
-        series_(series),
-        fill_(fill),
-        vertices_(vertices),
-        solid_(input, vertices),
-        dashed_(input, vertices) {}
+// All three Bollinger outlines and their capacity estimates use the
+// close column to choose the same representative indices.
+SeriesGeometryInput BollSelection(const SeriesGeometryInput& input,
+                                  ChartConfig& selection) {
+  selection.line_source = OhlcValueSource::kClose;
+  return {selection,           input.candles,
+          input.first_index,   input.end_index,
+          input.plot,          input.visible_x_min,
+          input.visible_x_max, input.visible_y_min,
+          input.visible_y_max, input.logical_reference};
+}
+
+double BollBucketWidth(const SeriesGeometryInput& input) {
+  return std::max(1.0, static_cast<double>(input.plot.Width()) *
+                           static_cast<double>(kLineBucketRepresentativeCount) /
+                           static_cast<double>(kMaxVisibleSamples));
+}
+
+// A time gap flushes a bucket, so multiple runs can share a column.
+// Only dense, gap-aware paths need to count their sampled points.
+size_t StrokePointLimit(const SeriesGeometryInput& input,
+                        double bucket_width = 1.0) {
+  const size_t samples = input.end_index - input.first_index;
+  const size_t limit = ColumnSampleLimit(input.plot.Width());
+  if (samples <= limit || input.config.line_gap_threshold_ms <= 0) {
+    return std::min(samples, limit);
+  }
+  struct Counter {
+    size_t points = 0;
+    void AddPoint(const LinePoint&) { ++points; }
+    void Finish() {}
+  } counter;
+  AppendLinePath(input, counter, bucket_width);
+  return counter.points;
+}
+
+size_t SolidStrokeFloats(size_t points, bool rounded) {
+  // Splitting removes a segment and two joins and adds two caps.
+  // The continuous case bounds paths with gaps as well.
+  return points < 2 ? 0
+                    : StrokeRecords(points - 1, 1, rounded) *
+                          PrimitiveStride(PrimitiveKind::kStroke);
+}
+
+size_t DashedStrokeFloats(const DashedLineCapacityBuilder& builder,
+                          bool rounded) {
+  return StrokeRecords(builder.DrawnStepCount(), builder.DashCount(), rounded) *
+         PrimitiveStride(PrimitiveKind::kStroke);
+}
+
+// The three outlines project different values from the same sampled indices.
+template <typename Stroke>
+struct BollStrokeBuilder {
+  const SeriesGeometryInput& input;
+  Stroke stroke;
 
   void AddPoint(LinePoint point) {
-    if (!fill_) {
-      point.value =
-          CandleValue(input_.candles[point.index], input_.config.line_source);
-      point.y = ProjectY(input_, point.value);
-      if (input_.config.line_dashed) {
-        dashed_.AddPoint(point);
-      } else {
-        solid_.AddPoint(point);
-      }
-      return;
-    }
-    const Candle& candle = input_.candles[point.index];
-    const ColoredVertex top{point.x, ProjectY(input_, candle.high),
-                            series_.boll_fill_top};
-    const ColoredVertex bottom{point.x, ProjectY(input_, candle.low),
-                               series_.boll_fill_bottom};
-    if (has_previous_) {
-      AppendClippedTriangle(vertices_, previous_top_, top, bottom, input_.plot);
-      AppendClippedTriangle(vertices_, previous_top_, bottom, previous_bottom_,
-                            input_.plot);
-    }
-    previous_top_ = top;
-    previous_bottom_ = bottom;
-    has_previous_ = true;
+    point.value =
+        CandleValue(input.candles[point.index], input.config.line_source);
+    point.y = ProjectY(input, point.value);
+    stroke.AddPoint(point);
   }
-
-  void Finish() {
-    has_previous_ = false;
-    if (!fill_) {
-      if (input_.config.line_dashed) {
-        dashed_.Finish();
-      } else {
-        solid_.Finish();
-      }
-    }
-  }
-
- private:
-  const SeriesGeometryInput& input_;
-  const SeriesConfig& series_;
-  bool fill_;
-  std::vector<float>& vertices_;
-  LineStrokeBuilder solid_;
-  DashedLineStrokeBuilder dashed_;
-  ColoredVertex previous_top_{};
-  ColoredVertex previous_bottom_{};
-  bool has_previous_ = false;
+  void Finish() { stroke.Finish(); }
 };
 
 void AppendLineGeometry(const SeriesGeometryInput& input,
-                        std::vector<float>& vertices) {
+                        std::vector<float>& vertices,
+                        GeometryBuffer* geometry) {
+  const size_t first = vertices.size();
   if (input.config.line_dashed) {
-    DashedLineStrokeBuilder stroke(input, vertices);
+    DashedLineStrokeBuilder stroke(input, vertices, geometry != nullptr);
     AppendLinePath(input, stroke);
-    return;
+  } else {
+    LineStrokeBuilder stroke(input, vertices, geometry != nullptr);
+    AppendLinePath(input, stroke);
   }
-  LineStrokeBuilder stroke(input, vertices);
-  AppendLinePath(input, stroke);
+  CommitStroke(input, geometry, first);
 }
 
-void AppendBaselineGeometry(const SeriesGeometryInput& input,
-                            std::vector<float>& vertices) {
-  BaselineFillBuilder fill(input, vertices);
-  AppendLinePath(input, fill);
+void AppendBaselineGuide(const SeriesGeometryInput& input,
+                         std::vector<float>& vertices,
+                         GeometryBuffer* geometry) {
   const float y = BaselineY(input);
   if (input.config.baseline.line_visible && y >= input.plot.top &&
       y <= input.plot.bottom) {
@@ -1315,57 +1485,87 @@ void AppendBaselineGeometry(const SeriesGeometryInput& input,
                              input.visible_y_max};
     const LinePoint first{0.0, 0.0, 0, input.plot.left, y};
     const LinePoint last{0.0, 0.0, 0, input.plot.right, y};
+    const size_t guide_start = vertices.size();
     if (config.baseline.line_dashed) {
-      DashedLineStrokeBuilder stroke(line, vertices);
+      DashedLineStrokeBuilder stroke(line, vertices, geometry != nullptr);
       stroke.AddPoint(first);
       stroke.AddPoint(last);
       stroke.Finish();
     } else {
-      LineStrokeBuilder stroke(line, vertices);
+      LineStrokeBuilder stroke(line, vertices, geometry != nullptr);
       stroke.AddPoint(first);
       stroke.AddPoint(last);
       stroke.Finish();
     }
+    CommitStroke(line, geometry, guide_start);
   }
-  AppendLineGeometry(input, vertices);
 }
 
-void AppendAreaGeometry(const SeriesGeometryInput& input,
-                        std::vector<float>& vertices) {
-  AreaFillBuilder fill(input, vertices);
-  AppendLinePath(input, fill);
-  if (input.config.line_dashed) {
-    DashedLineStrokeBuilder stroke(input, vertices);
-    AppendLinePath(input, stroke);
-    return;
-  }
-  LineStrokeBuilder stroke(input, vertices);
-  AppendLinePath(input, stroke);
+template <typename Callback>
+void VisitSarMarkers(const SeriesGeometryInput& input, const SeriesData& series,
+                     float radius, Callback&& callback) {
+  VisitVisibleSamples<true>(input, [&](const SeriesSample& sample) {
+    const size_t index =
+        static_cast<size_t>(&sample.candle - input.candles.data());
+    if (index >= series.sar_states.size() ||
+        IsHorizontallyOutsidePlot(sample.x, radius, input.plot) ||
+        sample.close_y + radius < input.plot.top ||
+        sample.close_y - radius > input.plot.bottom) {
+      return;
+    }
+    const SarState& state = series.sar_states[index];
+    const Color& color = state.reversal ? series.config.sar_reversal
+                         : state.rising ? series.config.up
+                                        : series.config.down;
+    callback(sample, color);
+  });
 }
 
 }  // namespace
 
+size_t ColumnSampleLimit(float width) {
+  const size_t columns =
+      static_cast<size_t>(std::max(kMinimumPlotColumnCount, std::ceil(width))) +
+      kColumnCapacityPadding;
+  return columns * kMaximumPointsPerColumn;
+}
+
+size_t BollStrokeFloatCapacity(const SeriesGeometryInput& input,
+                               RendererCapabilities capabilities) {
+  if (!capabilities.strokes ||
+      (!input.config.line_dashed && input.config.line_gap_threshold_ms <= 0)) {
+    return SeriesGeometryFloatCapacity(input, capabilities);
+  }
+
+  ChartConfig selection = input.config;
+  const auto shared = BollSelection(input, selection);
+  const double bucket_width = BollBucketWidth(input);
+  if (!input.config.line_dashed) {
+    return SolidStrokeFloats(StrokePointLimit(shared, bucket_width),
+                             input.rounded);
+  }
+  BollStrokeBuilder<DashedLineCapacityBuilder> builder{
+      input, DashedLineCapacityBuilder(input.config.display_scale)};
+  AppendLinePath(shared, builder, bucket_width);
+  return DashedStrokeFloats(builder.stroke, input.rounded);
+}
+
 void AppendBollGeometry(const SeriesGeometryInput& input,
                         const SeriesConfig& series, bool fill,
-                        std::vector<float>& vertices) {
-  ChartConfig selection_config = input.config;
-  selection_config.line_source = OhlcValueSource::kClose;
-  // The reference cannot be rebound, so construct each input explicitly.
-  const SeriesGeometryInput shared{
-      selection_config,       input.candles,       input.first_index,
-      input.end_index,        input.plot,          input.visible_x_min,
-      input.visible_x_max,    input.visible_y_min, input.visible_y_max,
-      input.logical_reference};
-  const double bucket_width =
-      std::max(1.0, static_cast<double>(input.plot.Width()) *
-                        static_cast<double>(kLineBucketRepresentativeCount) /
-                        static_cast<double>(kMaxVisibleSamples));
+                        GeometryBuffer& output,
+                        RendererCapabilities capabilities) {
+  auto& vertices = output.data;
+  ChartConfig selection = input.config;
+  const auto shared = BollSelection(input, selection);
+  const double bucket_width = BollBucketWidth(input);
   if (fill) {
     if (!series.boll_fill_enabled) {
       return;
     }
-    BollPathBuilder builder(shared, series, true, vertices);
+    FillPathBuilder builder(
+        shared, vertices, capabilities.fill_spans ? &output : nullptr, &series);
     AppendLinePath(shared, builder, bucket_width);
+    builder.Flush();
     return;
   }
   const auto append = [&](const IndicatorLineStyle& style,
@@ -1390,8 +1590,17 @@ void AppendBollGeometry(const SeriesGeometryInput& input,
                                         input.visible_y_max,
                                         input.logical_reference,
                                         input.rounded};
-    BollPathBuilder builder(component, series, false, vertices);
-    AppendLinePath(shared, builder, bucket_width);
+    const size_t start = vertices.size();
+    if (config.line_dashed) {
+      BollStrokeBuilder<DashedLineStrokeBuilder> builder{
+          component, {component, vertices, capabilities.strokes}};
+      AppendLinePath(shared, builder, bucket_width);
+    } else {
+      BollStrokeBuilder<LineStrokeBuilder> builder{
+          component, {component, vertices, capabilities.strokes}};
+      AppendLinePath(shared, builder, bucket_width);
+    }
+    CommitStroke(component, capabilities.strokes ? &output : nullptr, start);
   };
   append(series.boll_upper, OhlcValueSource::kHigh);
   append(series.boll_middle, OhlcValueSource::kClose);
@@ -1403,7 +1612,7 @@ size_t SarGeometryFloatCapacity(const SeriesGeometryInput& input) {
   const float radius =
       (kSarOuterRadius + kSarFringe) *
       std::max(kMinimumDisplayScale, input.config.display_scale);
-  VisitVisibleSamples(input, [&](const SeriesSample& sample) {
+  VisitVisibleSamples<true>(input, [&](const SeriesSample& sample) {
     if (IsHorizontallyOutsidePlot(sample.x, radius, input.plot) ||
         sample.close_y + radius < input.plot.top ||
         sample.close_y - radius > input.plot.bottom) {
@@ -1418,6 +1627,23 @@ size_t SarGeometryFloatCapacity(const SeriesGeometryInput& input) {
     capacity += kSarSegments * kSarBands * kFloatsPerQuad * clipping_factor;
   });
   return capacity;
+}
+
+void AppendSarInstances(const SeriesGeometryInput& input,
+                        const SeriesData& series, GeometryBuffer& geometry) {
+  const float scale =
+      std::max(kMinimumDisplayScale, input.config.display_scale);
+  const size_t first = geometry.data.size();
+  VisitSarMarkers(input, series, (kSarOuterRadius + kSarFringe) * scale,
+                  [&](const SeriesSample& sample, const Color& color) {
+                    AppendVertex(geometry.data, sample.x, sample.close_y,
+                                 color);
+                  });
+  geometry.CommitInstances(
+      PrimitiveKind::kRing, first,
+      {input.plot.left, input.plot.top, input.plot.right, input.plot.bottom},
+      {kSarInnerRadius * scale, kSarOuterRadius * scale, kSarFringe * scale,
+       0});
 }
 
 void AppendSarGeometry(const SeriesGeometryInput& input,
@@ -1439,61 +1665,71 @@ void AppendSarGeometry(const SeriesGeometryInput& input,
       (kSarInnerRadius - kSarFringe) * scale, kSarInnerRadius * scale,
       kSarOuterRadius * scale, (kSarOuterRadius + kSarFringe) * scale};
   const std::array<float, kSarBands + 1> alphas = {0.0f, 1.0f, 1.0f, 0.0f};
-  VisitVisibleSamples(input, [&](const SeriesSample& sample) {
-    const size_t index =
-        static_cast<size_t>(&sample.candle - input.candles.data());
-    if (index >= series.sar_states.size() ||
-        IsHorizontallyOutsidePlot(sample.x, radii.back(), input.plot) ||
-        sample.close_y + radii.back() < input.plot.top ||
-        sample.close_y - radii.back() > input.plot.bottom) {
-      return;
+  VisitSarMarkers(
+      input, series, radii.back(),
+      [&](const SeriesSample& sample, const Color& color) {
+        const auto vertex = [&](size_t direction, size_t band) {
+          Color shade = color;
+          shade.a *= alphas[band];
+          return ColoredVertex{
+              sample.x + directions[direction].x * radii[band],
+              sample.close_y + directions[direction].y * radii[band], shade};
+        };
+        for (size_t segment = 0; segment < kSarSegments; ++segment) {
+          const size_t next = (segment + 1) % kSarSegments;
+          for (size_t band = 0; band < kSarBands; ++band) {
+            const auto a = vertex(segment, band);
+            const auto b = vertex(next, band);
+            const auto c = vertex(next, band + 1);
+            const auto d = vertex(segment, band + 1);
+            AppendClippedTriangle(vertices, a, b, c, input.plot);
+            AppendClippedTriangle(vertices, a, c, d, input.plot);
+          }
+        }
+      });
+}
+
+size_t SeriesGeometryFloatCapacity(const SeriesGeometryInput& input,
+                                   RendererCapabilities capabilities) {
+  if (capabilities.strokes && IsLineLikeSeries(input.config.series_type)) {
+    size_t points = 0;
+    size_t floats = 0;
+    if (input.config.line_dashed) {
+      DashedLineCapacityBuilder builder(input.config.display_scale);
+      AppendLinePath(input, builder);
+      points = builder.PointCount();
+      floats = DashedStrokeFloats(builder, input.rounded);
+    } else {
+      points = StrokePointLimit(input);
+      floats = SolidStrokeFloats(points, input.rounded);
     }
-    const SarState& state = series.sar_states[index];
-    const Color color = state.reversal ? series.config.sar_reversal
-                        : state.rising ? series.config.up
-                                       : series.config.down;
-    const auto vertex = [&](size_t direction, size_t band) {
-      Color shade = color;
-      shade.a *= alphas[band];
-      return ColoredVertex{
-          sample.x + directions[direction].x * radii[band],
-          sample.close_y + directions[direction].y * radii[band], shade};
-    };
-    for (size_t segment = 0; segment < kSarSegments; ++segment) {
-      const size_t next = (segment + 1) % kSarSegments;
-      for (size_t band = 0; band < kSarBands; ++band) {
-        const auto a = vertex(segment, band);
-        const auto b = vertex(next, band);
-        const auto c = vertex(next, band + 1);
-        const auto d = vertex(segment, band + 1);
-        AppendClippedTriangle(vertices, a, b, c, input.plot);
-        AppendClippedTriangle(vertices, a, c, d, input.plot);
+    const size_t fill_stride = capabilities.fill_spans
+                                   ? PrimitiveStride(PrimitiveKind::kFillSpan)
+                                   : kFloatsPerQuad;
+    if (input.config.series_type == SeriesType::kArea) {
+      floats += points * fill_stride;
+    } else if (input.config.series_type == SeriesType::kBaseline) {
+      floats += points * 2 * fill_stride;
+      const auto& guide = input.config.baseline;
+      if (guide.line_visible) {
+        // The horizontal guide has square ends and no joins.
+        const float scale =
+            std::max(kMinimumDisplayScale, input.config.display_scale);
+        const float period = (kDashLength + kDashGap) * scale;
+        const size_t dashes =
+            guide.line_dashed
+                ? 1 + static_cast<size_t>(input.plot.Width() / period)
+                : 1;
+        floats += dashes * 3 * PrimitiveStride(PrimitiveKind::kStroke);
       }
     }
-  });
-}
-
-size_t SeriesQuadsPerSample(SeriesType type) {
-  switch (type) {
-    case SeriesType::kBar:
-      return kBarQuadsPerSample;
-    case SeriesType::kHollowCandlestick:
-      return kHollowCandlestickQuadsPerSample;
-    case SeriesType::kCandlestick:
-      return kCandlestickQuadsPerSample;
-    case SeriesType::kHistogram:
-      return 1;
-    case SeriesType::kLine:
-      return kLineQuadsPerSample;
-    case SeriesType::kBaseline:
-      return kAreaQuadsPerSample * (kMaximumClippedPolygonVertexCount - 2);
-    case SeriesType::kArea:
-      return kAreaQuadsPerSample;
+    return floats;
   }
-  return kCandlestickQuadsPerSample;
-}
-
-size_t SeriesGeometryFloatCapacity(const SeriesGeometryInput& input) {
+  if (UseCandleInstances(input.config, capabilities)) {
+    return std::min(input.end_index - input.first_index,
+                    ColumnSampleLimit(input.plot.Width())) *
+           PrimitiveStride(CandlePrimitive(input.config));
+  }
   if (input.config.series_type == SeriesType::kBaseline) {
     ChartConfig config = input.config;
     config.series_type = SeriesType::kArea;
@@ -1535,51 +1771,80 @@ size_t SeriesGeometryFloatCapacity(const SeriesGeometryInput& input) {
       return (stroke_quads + fill_quads) * kFloatsPerQuad;
     }
     const size_t visible_count = input.end_index - input.first_index;
-    const size_t columns =
-        static_cast<size_t>(
-            std::max(kMinimumPlotColumnCount, std::ceil(input.plot.Width()))) +
-        kColumnCapacityPadding;
     const size_t point_count =
-        std::min(visible_count, columns * kMaximumPointsPerColumn);
+        std::min(visible_count, ColumnSampleLimit(input.plot.Width()));
     const size_t fill_quads =
         input.config.series_type == SeriesType::kArea ? 1 : 0;
     return point_count * (line_quads + fill_quads) * kFloatsPerQuad;
   }
-  size_t quads_per_sample = SeriesQuadsPerSample(input.config.series_type);
-  if (input.config.candle_radius > 0.0f) {
-    if (input.config.series_type == SeriesType::kCandlestick) {
-      quads_per_sample = kRoundedCandlestickQuadsPerSample;
-    } else if (input.config.series_type == SeriesType::kHollowCandlestick) {
-      quads_per_sample = kRoundedHollowCandlestickQuadsPerSample;
-    }
+  const size_t count = std::min(input.end_index - input.first_index,
+                                ColumnSampleLimit(input.plot.Width()));
+  if (input.config.series_type == SeriesType::kBar) {
+    return count * kBarQuadsPerSample *
+           (capabilities.palette_rects ? kRectStride : kFloatsPerQuad);
   }
-  return SampleCount(input) * quads_per_sample * kFloatsPerQuad;
+  const bool rounded = input.config.candle_radius > 0.0f;
+  const bool hollow =
+      input.config.series_type == SeriesType::kHollowCandlestick;
+  const size_t quads = hollow
+                           ? (rounded ? kRoundedHollowCandlestickQuadsPerSample
+                                      : kHollowCandlestickQuadsPerSample)
+                           : (rounded ? kRoundedCandlestickQuadsPerSample
+                                      : kCandlestickQuadsPerSample);
+  return count * quads * kFloatsPerQuad;
 }
 
 void AppendSeriesGeometry(const SeriesGeometryInput& input,
-                          std::vector<float>& vertices) {
-  switch (input.config.series_type) {
-    case SeriesType::kBar:
-      AppendBarGeometry(input, vertices);
-      return;
-    case SeriesType::kHollowCandlestick:
-      AppendHollowCandlestickGeometry(input, vertices);
-      return;
-    case SeriesType::kCandlestick:
-      AppendCandlestickGeometry(input, vertices);
-      return;
-    case SeriesType::kHistogram:
-      return;
-    case SeriesType::kLine:
-      AppendLineGeometry(input, vertices);
-      return;
-    case SeriesType::kBaseline:
-      AppendBaselineGeometry(input, vertices);
-      return;
-    case SeriesType::kArea:
-      AppendAreaGeometry(input, vertices);
-      return;
+                          GeometryBuffer& geometry,
+                          RendererCapabilities capabilities) {
+  const auto type = input.config.series_type;
+  if (type == SeriesType::kHistogram) {
+    return;  // Histograms use their own sample store and palette.
   }
+  if (type == SeriesType::kBar) {
+    RectWriter rectangles(geometry, {input.config.up, input.config.down},
+                          capabilities.palette_rects);
+    AppendBarGeometry(input, rectangles);
+    rectangles.Finish();
+    return;
+  }
+  if (IsLineLikeSeries(type)) {
+    auto* strokes = capabilities.strokes ? &geometry : nullptr;
+    if (type != SeriesType::kLine) {
+      FillPathBuilder fill(input, geometry.data,
+                           capabilities.fill_spans ? &geometry : nullptr);
+      AppendLinePath(input, fill);
+      fill.Flush();
+      if (type == SeriesType::kBaseline) {
+        AppendBaselineGuide(input, geometry.data, strokes);
+      }
+    }
+    AppendLineGeometry(input, geometry.data, strokes);
+    return;
+  }
+  if (!UseCandleInstances(input.config, capabilities)) {
+    if (type == SeriesType::kHollowCandlestick) {
+      AppendHollowCandlestickGeometry<false>(input, geometry.data);
+    } else {
+      AppendCandlestickGeometry<PrimitiveKind::kTriangles>(input,
+                                                           geometry.data);
+    }
+    return;
+  }
+  const size_t first = geometry.data.size();
+  const PrimitiveKind kind = CandlePrimitive(input.config);
+  if (input.config.series_type == SeriesType::kHollowCandlestick) {
+    AppendHollowCandlestickGeometry<true>(input, geometry.data);
+  } else if (kind == PrimitiveKind::kSdfCandle) {
+    AppendCandlestickGeometry<PrimitiveKind::kSdfCandle>(input, geometry.data);
+  } else {
+    AppendCandlestickGeometry<PrimitiveKind::kCandle>(input, geometry.data);
+  }
+  const Color& up = input.config.up;
+  const Color& down = input.config.down;
+  geometry.CommitInstances(
+      kind, first, {up.r, up.g, up.b, up.a}, {down.r, down.g, down.b, down.a},
+      {input.plot.left, input.plot.top, input.plot.right, input.plot.bottom});
 }
 
 }  // namespace trading_charts::internal

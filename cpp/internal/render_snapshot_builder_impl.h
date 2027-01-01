@@ -9,12 +9,12 @@
 #include <iterator>
 #include <memory>
 #include <optional>
-#include <utility>
 #include <vector>
 
 #include "cpp/chart_engine.h"
 #include "cpp/internal/render_snapshot_builder.h"
 #include "cpp/internal/series_geometry.h"
+#include "cpp/internal/triangle_geometry.h"
 
 namespace trading_charts::internal {
 
@@ -69,18 +69,11 @@ inline Color WithAlpha(Color color, float value) {
   return color;
 }
 
-void EmitDashedVertical(std::vector<float>& out, float x, float top,
-                        float bottom, float display_scale, const Color& color);
-
-void EmitDashedHorizontal(std::vector<float>& out, float y, float left,
-                          float right, float display_scale, const Color& color);
-
 class RenderSnapshotBuilder {
  public:
   explicit RenderSnapshotBuilder(const SnapshotBuildInput& input)
       : input_(input),
         snapshot_(std::make_shared<RenderSnapshot>()),
-        content_vertices_(std::make_shared<std::vector<float>>()),
         lower_(input.candles.begin()),
         upper_(input.candles.end()),
         minimum_candle_(input.candles.begin()),
@@ -95,8 +88,6 @@ class RenderSnapshotBuilder {
   void FindVisibleRange();
   void SetVisibleRangeMetadata();
   void CalculateYRange();
-  std::optional<size_t> MainIndexForTimestamp(double timestamp) const;
-  float ProjectTimestamp(double timestamp, const Rect& plot) const;
   const std::vector<Candle>* SourceCandles(const SeriesData& series) const;
   void ComputeSeriesWindows();
   template <typename Timestamped>
@@ -126,49 +117,33 @@ class RenderSnapshotBuilder {
     return cursor <= last && input_.candles[cursor].timestamp == timestamp;
   }
 
-  // Calls `callback(const Timestamped&)` for every visible sample of
-  // `values` inside `window`. In logical mode samples that do not match a
-  // visible main candle are skipped, mirroring the x projection, which maps
-  // them to NaN. `filter_main` must be false for windows taken directly from
-  // the main store, where membership holds by construction.
+  // Resolve the x domain while matching timestamps. Main-store samples
+  // already have their logical index, other series use the matching cursor.
   template <typename Timestamped, typename Callback>
-  void VisitVisibleSeriesSamples(const SeriesWindow& window,
-                                 const std::vector<Timestamped>& values,
-                                 bool filter_main, Callback&& callback) const {
+  void VisitVisibleSamplesWithX(const SeriesWindow& window,
+                                const std::vector<Timestamped>& values,
+                                bool filter_main, Callback&& callback) const {
     size_t cursor = snapshot_->first_visible_index;
     for (size_t index = window.first; index < window.last; ++index) {
       const Timestamped& sample = values[index];
       if (filter_main && !VisibleMainTimestamp(sample.timestamp, cursor)) {
         continue;
       }
-      callback(sample);
+      const double domain =
+          input_.config.logical_spacing
+              ? static_cast<double>(filter_main ? cursor : index)
+              : sample.timestamp;
+      callback(sample, domain);
     }
   }
 
-  // Iterates the candle-like data of a series: its own candles, or the
-  // source candles of a derived volume series.
   template <typename Callback>
-  void VisitVisibleSeriesCandles(size_t series_index,
+  void VisitVisibleSeriesSamples(const SeriesWindow& window,
+                                 const std::vector<Candle>& values,
                                  Callback&& callback) const {
-    const SeriesData& series = input_.additional_series[series_index];
-    const SeriesWindow& window = series_windows_[series_index];
-    const bool logical = input_.config.logical_spacing;
-    if (series.config.type == SeriesType::kHistogram &&
-        series.config.source == SeriesSource::kOhlcvVolume) {
-      const std::vector<Candle>* source = SourceCandles(series);
-      if (source == nullptr) {
-        return;
-      }
-      VisitVisibleSeriesSamples(window, *source,
-                                logical && source != &input_.candles,
-                                std::forward<Callback>(callback));
-      return;
-    }
-    if (series.config.type == SeriesType::kHistogram) {
-      return;
-    }
-    VisitVisibleSeriesSamples(window, series.candles, logical,
-                              std::forward<Callback>(callback));
+    VisitVisibleSamplesWithX(
+        window, values, input_.config.logical_spacing,
+        [&](const Candle& candle, double) { callback(candle); });
   }
 
   template <typename Callback>
@@ -214,48 +189,56 @@ class RenderSnapshotBuilder {
                              plot.Height();
   }
 
-  void AddHistogramBar(size_t pane_index, double timestamp, double value,
-                       const Color& color);
+  void AddHistogramGeometry(size_t index, size_t pane_index);
 
-  Color MacdHistogramColor(const SeriesData& series, size_t index) const {
+  static RectPalette HistogramPalette(const SeriesConfig& config) {
+    if (config.source == SeriesSource::kOhlcvVolume) {
+      return {config.up, config.down};
+    }
+    if (config.source == SeriesSource::kOhlcvMacd) {
+      return {config.macd_positive_increasing, config.macd_positive_decreasing,
+              config.macd_negative_increasing, config.macd_negative_decreasing};
+    }
+    return {config.color};
+  }
+
+  static size_t MacdHistogramIndex(const SeriesData& series, size_t index) {
     const double value = series.histogram[index].value;
-    if (index == 0) {
-      return value >= 0.0 ? series.config.macd_positive_increasing
-                          : series.config.macd_negative_decreasing;
-    }
-    const double previous = series.histogram[index - 1].value;
-    if (value >= 0.0) {
-      return value > previous ? series.config.macd_positive_increasing
-                              : series.config.macd_positive_decreasing;
-    }
-    return value > previous ? series.config.macd_negative_increasing
-                            : series.config.macd_negative_decreasing;
+    const bool increasing =
+        index == 0 ? value >= 0.0 : value > series.histogram[index - 1].value;
+    return (value >= 0.0 ? 0U : 2U) + (increasing ? 0U : 1U);
   }
 
   template <typename Callback>
   void VisitVisibleHistogram(size_t series_index, Callback&& callback) const {
     const SeriesData& series = input_.additional_series[series_index];
     if (series.config.source == SeriesSource::kOhlcvVolume) {
-      VisitVisibleSeriesCandles(series_index, [&](const Candle& candle) {
-        callback(candle.timestamp, candle.volume,
-                 candle.close >= candle.open ? series.config.up
-                                             : series.config.down);
-      });
+      const auto* source = SourceCandles(series);
+      if (source == nullptr) {
+        return;
+      }
+      VisitVisibleSamplesWithX(
+          series_windows_[series_index], *source,
+          input_.config.logical_spacing && source != &input_.candles,
+          [&](const Candle& candle, double domain) {
+            const bool up = candle.close >= candle.open;
+            callback(domain, candle.volume, up ? 0U : 1U);
+          });
       return;
     }
     const SeriesWindow window = series.config.source == SeriesSource::kOhlcvMacd
                                     ? VisibleWindowFor(series.histogram)
                                     : series_windows_[series_index];
-    VisitVisibleSeriesSamples(
+    VisitVisibleSamplesWithX(
         window, series.histogram, input_.config.logical_spacing,
-        [&](const HistogramPoint& point) {
-          const Color color =
+        [&](const HistogramPoint& point, double domain) {
+          const size_t color =
               series.config.source == SeriesSource::kOhlcvMacd
-                  ? MacdHistogramColor(
+                  ? MacdHistogramIndex(
                         series,
                         static_cast<size_t>(&point - series.histogram.data()))
-                  : series.config.color;
-          callback(point.timestamp, point.value, color);
+                  : 0;
+          callback(domain, point.value, color);
         });
   }
 
@@ -266,21 +249,22 @@ class RenderSnapshotBuilder {
   void AddBollSeriesGeometry(size_t index, bool fill);
   void AddBollFills();
   void AddAdditionalSeriesGeometry();
-  void AddPaneSeparators();
+  void AddPaneSeparators(RectWriter& rectangles);
   void BuildPriceLines();
-  void AddPriceLineGeometry();
+  void AddPriceLineGeometry(RectWriter& rectangles);
   void SetLineEndpoint();
-  void AddCurrentPriceGeometry();
+  void AddCurrentPriceGeometry(RectWriter& rectangles);
   void BuildMacdLegend(const SeriesData& series,
                        std::optional<double> timestamp,
                        IndicatorLegend& legend) const;
   void BuildIndicatorLegends();
   void SelectCrosshairSeriesValues(double timestamp);
   void AddCrosshair();
+  void AddCrosshairGeometry(const Rect& active_plot);
 
   const SnapshotBuildInput& input_;
   std::shared_ptr<RenderSnapshot> snapshot_;
-  std::shared_ptr<std::vector<float>> content_vertices_;
+  std::shared_ptr<GeometryBuffer> geometry_;
   CandleIterator lower_;
   CandleIterator upper_;
   CandleIterator minimum_candle_;

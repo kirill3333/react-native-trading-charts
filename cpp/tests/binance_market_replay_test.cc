@@ -113,7 +113,7 @@ void ExpectOverlayMutation(ChartEngine& engine, Operation operation) {
   assert(after.revision > before.revision);
   assert(after.content_revision == before.content_revision);
   assert(after.snapshot != before.snapshot);
-  assert(after.snapshot->content_vertices == before.snapshot->content_vertices);
+  assert(after.snapshot->content_geometry == before.snapshot->content_geometry);
 }
 
 template <typename Operation>
@@ -138,8 +138,8 @@ void ExpectSnapshotSafe(const RenderSnapshot& snapshot) {
   assert(snapshot.has_visible_candles);
   assert(snapshot.first_visible_index <= snapshot.last_visible_index);
   assert(snapshot.last_visible_index < snapshot.total_candle_count);
-  assert(snapshot.content_vertices != nullptr);
-  for (float value : *snapshot.content_vertices) {
+  assert(snapshot.content_geometry != nullptr);
+  for (float value : snapshot.content_geometry->data) {
     assert(std::isfinite(value));
   }
   for (float value : snapshot.overlay_vertices) {
@@ -149,7 +149,7 @@ void ExpectSnapshotSafe(const RenderSnapshot& snapshot) {
     assert(std::isfinite(tick.value));
     assert(std::isfinite(tick.position));
   }
-  for (const auto& tick : snapshot.y_ticks) {
+  for (const auto& tick : snapshot.pane_y_ticks) {
     assert(std::isfinite(tick.value));
     assert(std::isfinite(tick.position));
   }
@@ -167,10 +167,10 @@ void ExpectSnapshotsEquivalent(const RenderSnapshot& left,
   ExpectNear(left.visible_y_max, right.visible_y_max);
   ExpectNear(left.current_price, right.current_price);
   assert(left.x_ticks.size() == right.x_ticks.size());
-  assert(left.y_ticks.size() == right.y_ticks.size());
-  assert(left.content_vertices != nullptr);
-  assert(right.content_vertices != nullptr);
-  assert(*left.content_vertices == *right.content_vertices);
+  assert(left.pane_y_ticks.size() == right.pane_y_ticks.size());
+  assert(left.content_geometry != nullptr);
+  assert(right.content_geometry != nullptr);
+  assert(left.content_geometry->data == right.content_geometry->data);
 }
 
 void TestFixtureIntegrityAndExchangeOracle() {

@@ -38,7 +38,26 @@ internal fun isPointInPanePlots(panes: List<PaneSnapshot>, x: Float, y: Float): 
 class TradingChartsView(context: Context) : FrameLayout(context) {
   private val engineHandle = ChartEngineNative.nativeCreate()
   private val contentBuffers = ContentVertexBufferPool()
-  private val renderer = ChartRenderer()
+  private var canvasFallback = false
+  private val renderer =
+      ChartRenderer(
+          resources,
+          {
+            post {
+              if (!disposed) {
+                canvasFallback = true
+                overlay.submit(lastSnapshot)
+              }
+            }
+          },
+      ) {
+        post {
+          if (!disposed) {
+            ChartEngineNative.nativeDisableInstancing(engineHandle)
+            scheduleFrame()
+          }
+        }
+      }
   private val plotView =
       GLSurfaceView(context).apply {
         setEGLContextClientVersion(3)
@@ -67,6 +86,12 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
       }
   private val pulseDot = ChartPulseDot(context)
   private val overlay = ChartOverlayView(context)
+  private val snapshotWorker =
+      ChartSnapshotWorker(
+          prepare = { ChartEngineNative.nativePrepareSnapshot(engineHandle) },
+          onReady = { scheduleFrame() },
+          destroy = { ChartEngineNative.nativeDestroy(engineHandle) },
+      )
   private val frameScheduled = AtomicBoolean(false)
   private val flingScroller = OverScroller(context)
   private val realTimeScroll = ChartRealTimeScrollController()
@@ -129,7 +154,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
     lastAppliedRevision = snapshot.revision
     renderer.submit(frame)
     pulseDot.apply(snapshot)
-    overlay.snapshot = snapshot
+    overlay.submit(if (canvasFallback || snapshot.needsCanvasLabels()) snapshot else null)
     plotView.requestRender()
     emitVisibleRangeChange(snapshot)
     emitSelectedCandleChange(snapshot)
@@ -308,7 +333,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
   }
 
   private fun isPointInPlot(x: Float, y: Float): Boolean {
-    val frame = overlay.snapshot ?: return false
+    val frame = lastSnapshot ?: return false
     // The frame's plot bounds describe only the main pane.
     return isPointInPanePlots(frame.panes, x, y)
   }
@@ -399,7 +424,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
     priceScaleChanges.clear()
     val status = ChartEngineNative.nativeSetHistory(engineHandle, values)
     logStatus("setHistory", status)
-    if (status == STATUS_APPLIED) scheduleFrame()
+    if (status == STATUS_APPLIED) scheduleDataFrame()
   }
 
   fun prependHistory(values: DoubleArray) {
@@ -407,25 +432,25 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
     crosshairGestureActive = false
     val status = ChartEngineNative.nativePrependHistory(engineHandle, values)
     logStatus("prependHistory", status)
-    if (status == STATUS_APPLIED) scheduleFrame()
+    if (status == STATUS_APPLIED) scheduleDataFrame()
   }
 
   fun applyCandle(values: DoubleArray) {
     val status = ChartEngineNative.nativeUpdateCandle(engineHandle, values)
     logStatus("updateCandle", status)
-    if (status == STATUS_APPLIED) scheduleFrame()
+    if (status == STATUS_APPLIED) scheduleDataFrame()
   }
 
   fun applyTrade(values: DoubleArray) {
     val status = ChartEngineNative.nativeUpdateTrade(engineHandle, values)
     logStatus("updateTrade", status)
-    if (status == STATUS_APPLIED) scheduleFrame()
+    if (status == STATUS_APPLIED) scheduleDataFrame()
   }
 
   fun applyTrades(values: DoubleArray) {
     val status = ChartEngineNative.nativeUpdateTrades(engineHandle, values)
     logStatus("updateTrades", status)
-    if (status == STATUS_APPLIED) scheduleFrame()
+    if (status == STATUS_APPLIED) scheduleDataFrame()
   }
 
   fun addSeries(seriesJson: String) {
@@ -433,7 +458,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
       val series = seriesConfigFromJson(seriesJson, config)
       val status = ChartEngineNative.addSeries(engineHandle, series)
       logStatus("addSeries", status)
-      if (status == STATUS_APPLIED) scheduleFrame()
+      if (status == STATUS_APPLIED) scheduleDataFrame()
     } catch (error: JSONException) {
       logInvalidConfig(error)
     } catch (error: IllegalArgumentException) {
@@ -474,7 +499,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
               )
         }
     logStatus("seriesData", status)
-    if (status == STATUS_APPLIED) scheduleFrame()
+    if (status == STATUS_APPLIED) scheduleDataFrame()
   }
 
   fun removeSeries(seriesId: String) {
@@ -581,6 +606,18 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
       1 -> Log.w(TAG, "$operation ignored an out-of-order timestamp")
       2 -> Log.e(TAG, "$operation received invalid data")
       3 -> Log.w(TAG, "$operation ignored a trade outside the configured session")
+    }
+  }
+
+  // Precompute expensive streaming updates before requesting vsync. Gestures
+  // still schedule immediately. If input overtakes the worker, the regular
+  // frame callback reads the newest revision and never waits for its result.
+  private fun scheduleDataFrame() {
+    if (disposed || !isAttachedToWindow || frameScheduled.get()) return
+    if (!realTimeScroll.isActive && ChartEngineNative.nativeShouldPrepareSnapshot(engineHandle)) {
+      snapshotWorker.request()
+    } else {
+      scheduleFrame()
     }
   }
 
@@ -865,7 +902,7 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
     (context as? ReactContext)?.removeLifecycleEventListener(lifecycleListener)
     registeredChartId?.let { TradingChartsRegistry.unregister(this, it) }
     registeredChartId = null
-    ChartEngineNative.nativeDestroy(engineHandle)
+    snapshotWorker.dispose()
   }
 
   private fun updateDiagnostics() {

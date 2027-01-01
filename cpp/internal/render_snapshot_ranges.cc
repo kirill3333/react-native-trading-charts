@@ -377,13 +377,12 @@ void RenderSnapshotBuilder::IncludeAdditionalSeriesRange(
         minimum = std::min(minimum, candle.close);
         maximum = std::max(maximum, candle.close);
       };
-      VisitVisibleSeriesSamples(window, series.candles,
-                                input_.config.logical_spacing, include_candle);
+      VisitVisibleSeriesSamples(window, series.candles, include_candle);
       const SeriesWindow signal_window =
           VisibleWindowFor(series.signal_candles);
       VisitVisibleSeriesSamples(signal_window, series.signal_candles,
-                                input_.config.logical_spacing, include_candle);
-      VisitVisibleHistogram(index, [&](double, double value, const Color&) {
+                                include_candle);
+      VisitVisibleHistogram(index, [&](double, double value, size_t) {
         minimum = std::min(minimum, value);
         maximum = std::max(maximum, value);
       });
@@ -391,7 +390,7 @@ void RenderSnapshotBuilder::IncludeAdditionalSeriesRange(
     }
     if (series.config.type == SeriesType::kHistogram) {
       minimum = std::min(minimum, 0.0);
-      VisitVisibleHistogram(index, [&](double, double value, const Color&) {
+      VisitVisibleHistogram(index, [&](double, double value, size_t) {
         minimum = std::min(minimum, value);
         maximum = std::max(maximum, value);
       });
@@ -407,8 +406,7 @@ void RenderSnapshotBuilder::IncludeAdditionalSeriesRange(
           maximum = std::max(maximum, candle.high);
         }
       };
-      VisitVisibleSeriesSamples(window, series.candles,
-                                input_.config.logical_spacing, include_candle);
+      VisitVisibleSeriesSamples(window, series.candles, include_candle);
       VisitLineGapAnchors(series, window, include_candle);
     }
   }
@@ -443,22 +441,19 @@ void RenderSnapshotBuilder::CalculateAdditionalPaneRanges() {
           raw_min = std::min(raw_min, candle.close);
           raw_max = std::max(raw_max, candle.close);
         };
-        VisitVisibleSeriesSamples(window, series.candles,
-                                  input_.config.logical_spacing,
-                                  include_candle);
+        VisitVisibleSeriesSamples(window, series.candles, include_candle);
         const SeriesWindow signal_window =
             VisibleWindowFor(series.signal_candles);
         VisitVisibleSeriesSamples(signal_window, series.signal_candles,
-                                  input_.config.logical_spacing,
                                   include_candle);
-        VisitVisibleHistogram(index, [&](double, double value, const Color&) {
+        VisitVisibleHistogram(index, [&](double, double value, size_t) {
           raw_min = std::min(raw_min, value);
           raw_max = std::max(raw_max, value);
         });
         continue;
       }
       if (series.config.type == SeriesType::kHistogram) {
-        VisitVisibleHistogram(index, [&](double, double value, const Color&) {
+        VisitVisibleHistogram(index, [&](double, double value, size_t) {
           has_value = true;
           raw_min = std::min({raw_min, 0.0, value});
           raw_max = std::max(raw_max, value);
@@ -481,9 +476,7 @@ void RenderSnapshotBuilder::CalculateAdditionalPaneRanges() {
             raw_max = std::max(raw_max, candle.high);
           }
         };
-        VisitVisibleSeriesSamples(window, series.candles,
-                                  input_.config.logical_spacing,
-                                  include_candle);
+        VisitVisibleSeriesSamples(window, series.candles, include_candle);
         VisitLineGapAnchors(series, window, include_candle);
       }
     }
@@ -588,6 +581,8 @@ void RenderSnapshotBuilder::AddTicks() {
     }
   }
 
+  PaneSnapshot& main_pane = snapshot_->panes[kMainPaneIndex];
+  main_pane.y_tick_offset = snapshot_->pane_y_ticks.size();
   const int y_target = std::max(
       kMinimumAxisTickCount,
       static_cast<int>(snapshot_->plot.Height() /
@@ -600,14 +595,10 @@ void RenderSnapshotBuilder::AddTicks() {
     if (value > y_max_ + y_step * kTickBoundaryTolerance) {
       break;
     }
-    snapshot_->y_ticks.push_back(AxisTick{value, ProjectY(value)});
+    snapshot_->pane_y_ticks.push_back(AxisTick{value, ProjectY(value)});
   }
-  PaneSnapshot& main_pane = snapshot_->panes[kMainPaneIndex];
-  main_pane.y_tick_offset = snapshot_->pane_y_ticks.size();
-  snapshot_->pane_y_ticks.insert(snapshot_->pane_y_ticks.end(),
-                                 snapshot_->y_ticks.begin(),
-                                 snapshot_->y_ticks.end());
-  main_pane.y_tick_count = snapshot_->y_ticks.size();
+  main_pane.y_tick_count =
+      snapshot_->pane_y_ticks.size() - main_pane.y_tick_offset;
 
   for (size_t pane_index = 1; pane_index < snapshot_->panes.size();
        ++pane_index) {

@@ -24,6 +24,17 @@ namespace trading_charts::test {
 
 namespace {
 
+// Exercise the production dispatcher with every instance capability off.
+void AppendFallbackTriangles(const internal::SeriesGeometryInput& input,
+                             std::vector<float>& vertices) {
+  GeometryBuffer geometry;
+  geometry.data.swap(vertices);
+  internal::AppendSeriesGeometry(input, geometry, {});
+  geometry.Finish();
+  assert(geometry.triangle_floats == geometry.data.size());
+  geometry.data.swap(vertices);
+}
+
 struct QuadBounds {
   float left = 0.0f;
   float top = 0.0f;
@@ -78,7 +89,7 @@ float RenderedCandleBodyWidth(const trading_charts::RenderSnapshot& snapshot,
   constexpr size_t kFloatsPerQuad = kFloatsPerVertex * kVerticesPerQuad;
   constexpr size_t kQuadsPerCandle = 2;
   const size_t grid_quad_count =
-      snapshot.x_ticks.size() + snapshot.y_ticks.size();
+      snapshot.x_ticks.size() + snapshot.pane_y_ticks.size();
   const size_t body_quad =
       grid_quad_count + candle_offset * kQuadsPerCandle + 1;
   const size_t offset = body_quad * kFloatsPerQuad;
@@ -101,7 +112,7 @@ float RenderedCandleBodyCenter(const trading_charts::RenderSnapshot& snapshot,
   constexpr size_t kFloatsPerQuad = kFloatsPerVertex * kVerticesPerQuad;
   constexpr size_t kQuadsPerCandle = 2;
   const size_t grid_quad_count =
-      snapshot.x_ticks.size() + snapshot.y_ticks.size();
+      snapshot.x_ticks.size() + snapshot.pane_y_ticks.size();
   const size_t body_quad =
       grid_quad_count + candle_offset * kQuadsPerCandle + 1;
   const size_t offset = body_quad * kFloatsPerQuad;
@@ -140,6 +151,115 @@ void TestCurrentPriceLineIsOneUnitThick() {
     maximum_y = std::max(maximum_y, y);
   }
   ExpectNear(maximum_y - minimum_y, 1.0, 1e-6);
+}
+
+// Decode the same two rectangles as the Metal and GLES vertex shaders.
+void CheckCandleRecords(const internal::SeriesGeometryInput& input) {
+  const RendererCapabilities capabilities{false, false, true};
+  std::vector<float> reference;
+  AppendFallbackTriangles(input, reference);
+  GeometryBuffer geometry;
+  const auto capacity =
+      internal::SeriesGeometryFloatCapacity(input, capabilities);
+  geometry.data.reserve(capacity);
+  internal::AppendSeriesGeometry(input, geometry, capabilities);
+  geometry.Finish();
+  assert(geometry.data.size() <= capacity);
+  if (reference.empty()) {
+    assert(geometry.data.empty() && geometry.batches.empty());
+    return;
+  }
+  assert(geometry.batches.size() == 1);
+  const auto& batch = geometry.batches.front();
+  if (input.config.candle_radius != 0 ||
+      input.config.series_type != SeriesType::kCandlestick) {
+    assert(batch.kind == PrimitiveKind::kTriangles);
+    assert(geometry.data == reference);
+    return;
+  }
+  assert(batch.kind == PrimitiveKind::kCandle && batch.first_float == 0);
+  assert(batch.count * 8 == geometry.data.size());
+  assert(geometry.triangle_floats == 0);
+  const auto& data = geometry.data;
+  std::vector<float> decoded;
+  for (size_t i = 0; i < data.size(); i += 8) {
+    const float open = data[i + 5];
+    const float close = data[i + 7];
+    const auto& rgba = open >= close ? batch.first : batch.second;
+    const Color color{rgba.x, rgba.y, rgba.z, rgba.w};
+    internal::AppendQuad(decoded, data[i], data[i + 1], data[i + 2],
+                         data[i + 3], color);
+    internal::AppendQuad(decoded, data[i + 4], std::min(open, close),
+                         data[i + 6], std::max(open, close), color);
+  }
+  assert(decoded == reference);
+}
+
+void TestCandleInstances() {
+  ChartConfig config;
+  config.series_type = SeriesType::kCandlestick;
+  config.up = {0, 1, 0, 1};
+  config.down = {1, 0, 0, 1};
+  std::vector<Candle> candles;
+  for (int i = 0; i < 1024; ++i) {
+    const double open = i % 13;
+    const double close = open + i % 3 - 1;
+    candles.push_back({static_cast<double>(i + (i > 15 ? 10 : 0)), open,
+                       std::max(open, close) + 1, std::min(open, close) - 1,
+                       close, 1});
+  }
+  for (bool logical : {true, false}) {
+    config.logical_spacing = logical;
+    for (const float alpha : {1.0f, 0.35f}) {
+      config.up.a = config.down.a = alpha;
+      for (const size_t count : {4U, 48U, 150U, 1024U}) {
+        const double last = static_cast<double>(count) - 1.25;
+        internal::SeriesGeometryInput input{
+            config, candles, 0, count, {8, 6, 168, 106}, 0.25, last, 2, 10};
+        CheckCandleRecords(input);
+        input.visible_x_min = -1;
+        input.visible_x_max = last + 12;
+        CheckCandleRecords(input);
+        input.end_index = 0;
+        CheckCandleRecords(input);
+      }
+    }
+  }
+  internal::SeriesGeometryInput input{config, candles, 0, 10, {0, 0, 400, 300},
+                                      0,      10,      0, 14};
+  config.candle_radius = 3;
+  CheckCandleRecords(input);
+  config.series_type = SeriesType::kHollowCandlestick;
+  CheckCandleRecords(input);
+  config.candle_radius = 0;
+  CheckCandleRecords(input);
+}
+
+void TestDenseCandlesRetainExtremaAndEmptyColumns() {
+  ChartConfig config = FixedResolution(1);
+  std::vector<Candle> candles;
+  for (size_t index = 0; index < 20000; ++index) {
+    const double time =
+        static_cast<double>(index) + (index >= 10000 ? 10000.0 : 0.0);
+    candles.push_back({time, 5, 6, 4, 5, 1});
+  }
+  // Odd indices were skipped by the former uniform stride.
+  candles[101].high = 9;
+  candles[103].low = 1;
+  const internal::SeriesGeometryInput input{
+      config, candles, 0, candles.size(), Rect{0, 0, 30, 100}, 0, 30000, 0, 10};
+  std::vector<float> vertices;
+  AppendFallbackTriangles(input, vertices);
+  assert(vertices.size() <= internal::SeriesGeometryFloatCapacity(input));
+  float min_y = 100;
+  float max_y = 0;
+  for (size_t i = 0; i < vertices.size(); i += internal::kFloatsPerVertex) {
+    assert(vertices[i] <= 10.5f || vertices[i] >= 19.5f);
+    min_y = std::min(min_y, vertices[i + 1]);
+    max_y = std::max(max_y, vertices[i + 1]);
+  }
+  ExpectNear(min_y, 10, kFloatGeometryTolerance);
+  ExpectNear(max_y, 90, kFloatGeometryTolerance);
 }
 
 void TestHybridHistoryUsesLocalCandleWidths() {
@@ -297,7 +417,7 @@ void TestBarGeometryAndRuntimeSwitch() {
 
   engine.SetCrosshair(true, 300.0f, 150.0f);
   const auto bars = engine.Snapshot();
-  const size_t grid_quads = bars->x_ticks.size() + bars->y_ticks.size();
+  const size_t grid_quads = bars->x_ticks.size() + bars->pane_y_ticks.size();
   const QuadBounds up_vertical = SnapshotQuad(*bars, grid_quads);
   const QuadBounds up_open = SnapshotQuad(*bars, grid_quads + 1);
   const QuadBounds up_close = SnapshotQuad(*bars, grid_quads + 2);
@@ -382,7 +502,8 @@ void TestHollowCandlestickGeometry() {
   assert(engine.SetHistory(candles, 18) == UpdateStatus::kApplied);
 
   const auto snapshot = engine.Snapshot();
-  const size_t grid_quads = snapshot->x_ticks.size() + snapshot->y_ticks.size();
+  const size_t grid_quads =
+      snapshot->x_ticks.size() + snapshot->pane_y_ticks.size();
   const size_t total_quads = ContentOf(*snapshot).size() / kFloatsPerQuad;
   assert(total_quads - grid_quads == 11);
 
@@ -448,7 +569,7 @@ void TestRoundedCandlestickGeometry() {
     const size_t capacity =
         trading_charts::internal::SeriesGeometryFloatCapacity(input);
     vertices.reserve(capacity);
-    trading_charts::internal::AppendSeriesGeometry(input, vertices);
+    AppendFallbackTriangles(input, vertices);
     assert(vertices.size() <= capacity);
     for (size_t index = 0; index < vertices.size(); index += 6) {
       assert(std::isfinite(vertices[index]));
@@ -521,7 +642,7 @@ void TestRoundedCandlestickGeometry() {
       doji_config, doji,    0,   doji.size(), {0.0f, 0.0f, 100.0f, 100.0f},
       -30000.0,    30000.0, 0.0, 100.0,       nullptr};
   std::vector<float> doji_vertices;
-  trading_charts::internal::AppendSeriesGeometry(doji_input, doji_vertices);
+  AppendFallbackTriangles(doji_input, doji_vertices);
   assert(doji_vertices.size() <=
          trading_charts::internal::SeriesGeometryFloatCapacity(doji_input));
   for (size_t index = 0; index < doji_vertices.size(); index += 6) {
@@ -550,7 +671,7 @@ void TestHollowCandlestickSpacingAndClipping() {
 
     const auto snapshot = engine.Snapshot();
     const size_t grid_quads =
-        snapshot->x_ticks.size() + snapshot->y_ticks.size();
+        snapshot->x_ticks.size() + snapshot->pane_y_ticks.size();
     const QuadBounds first_body_top = SnapshotQuad(*snapshot, grid_quads + 2);
     const QuadBounds second_body_top = SnapshotQuad(*snapshot, grid_quads + 8);
     const QuadBounds third_body_top = SnapshotQuad(*snapshot, grid_quads + 14);
@@ -569,7 +690,7 @@ void TestHollowCandlestickSpacingAndClipping() {
       assert(engine.Pan(snapshot->plot.Width() * 0.17f));
       const auto clipped = engine.Snapshot();
       const size_t clipped_grid_quads =
-          clipped->x_ticks.size() + clipped->y_ticks.size();
+          clipped->x_ticks.size() + clipped->pane_y_ticks.size();
       const size_t total_quads = ContentOf(*clipped).size() / kFloatsPerQuad;
       bool touches_left_edge = false;
       for (size_t index = clipped_grid_quads; index < total_quads; ++index) {
@@ -606,7 +727,7 @@ void TestBarSpacingAndClipping() {
 
     const auto snapshot = engine.Snapshot();
     const size_t grid_quads =
-        snapshot->x_ticks.size() + snapshot->y_ticks.size();
+        snapshot->x_ticks.size() + snapshot->pane_y_ticks.size();
     const QuadBounds first_vertical = SnapshotQuad(*snapshot, grid_quads);
     const QuadBounds first_open = SnapshotQuad(*snapshot, grid_quads + 1);
     const QuadBounds second_vertical = SnapshotQuad(*snapshot, grid_quads + 3);
@@ -643,7 +764,7 @@ void TestBarSpacingAndClipping() {
       assert(engine.Pan(snapshot->plot.Width() * 0.2f));
       const auto clipped = engine.Snapshot();
       const size_t clipped_grid_quads =
-          clipped->x_ticks.size() + clipped->y_ticks.size();
+          clipped->x_ticks.size() + clipped->pane_y_ticks.size();
       const size_t total_quads = ContentOf(*clipped).size() / kFloatsPerQuad;
       assert(total_quads - clipped_grid_quads == 6);
       const QuadBounds clipped_open =
@@ -692,7 +813,7 @@ void TestDashedLineGeometryUsesSharedTriangleContract() {
   };
   std::vector<float> dashed;
   dashed.reserve(trading_charts::internal::SeriesGeometryFloatCapacity(input));
-  trading_charts::internal::AppendSeriesGeometry(input, dashed);
+  AppendFallbackTriangles(input, dashed);
   assert(!dashed.empty());
   assert(dashed.size() % 6 == 0);
   assert(dashed.size() <= dashed.capacity());
@@ -706,7 +827,7 @@ void TestDashedLineGeometryUsesSharedTriangleContract() {
 
   config.line_dashed = false;
   std::vector<float> solid;
-  trading_charts::internal::AppendSeriesGeometry(
+  AppendFallbackTriangles(
       trading_charts::internal::SeriesGeometryInput{
           config,
           candles,
@@ -732,7 +853,7 @@ void TestDashedLineGeometryUsesSharedTriangleContract() {
   const size_t capacity =
       trading_charts::internal::SeriesGeometryFloatCapacity(rounded_input);
   rounded.reserve(capacity);
-  trading_charts::internal::AppendSeriesGeometry(rounded_input, rounded);
+  AppendFallbackTriangles(rounded_input, rounded);
   assert(rounded.size() > dashed.size());
   assert(rounded.size() <= capacity);
   for (size_t offset = 0; offset < rounded.size(); offset += 6) {
@@ -840,7 +961,7 @@ void TestLineSourceAutoscaleCurrentPriceAndGradient() {
     assert(snapshot->visible_y_max > test.maximum);
 
     const size_t grid_floats =
-        (snapshot->x_ticks.size() + snapshot->y_ticks.size()) * 36;
+        (snapshot->x_ticks.size() + snapshot->pane_y_ticks.size()) * 36;
     bool has_transparent_fringe = false;
     bool has_top_color = false;
     bool has_bottom_color = false;
@@ -886,7 +1007,7 @@ void TestAreaFillAndLineLikeSemantics() {
       {1.0, 75.0, 75.0, 75.0, 75.0, 0.0},
   };
   std::vector<float> vertices;
-  trading_charts::internal::AppendSeriesGeometry(
+  AppendFallbackTriangles(
       trading_charts::internal::SeriesGeometryInput{
           geometry_config,
           candles,
@@ -920,7 +1041,7 @@ void TestAreaFillAndLineLikeSemantics() {
   ChartConfig split_config = geometry_config;
   split_config.line_gap_threshold_ms = 0.5;
   std::vector<float> split_vertices;
-  trading_charts::internal::AppendSeriesGeometry(
+  AppendFallbackTriangles(
       trading_charts::internal::SeriesGeometryInput{
           split_config,
           candles,
@@ -951,7 +1072,7 @@ void TestAreaFillAndLineLikeSemantics() {
   ExpectNear(snapshot->visible_maximum.value, 7.0);
   ExpectNear(snapshot->current_price, 7.0);
   engine.SetCrosshair(true, snapshot->plot.left, snapshot->plot.top);
-  assert(engine.Snapshot()->content_vertices == snapshot->content_vertices);
+  assert(engine.Snapshot()->content_geometry == snapshot->content_geometry);
 
   ChartEngine additional;
   ChartConfig additional_config;
@@ -974,11 +1095,10 @@ void TestAreaFillAndLineLikeSemantics() {
          UpdateStatus::kApplied);
   const auto additional_snapshot = additional.Snapshot();
   assert(additional_snapshot->visible_y_max >= 90.0);
-  assert(additional_snapshot->content_vertices != nullptr);
+  assert(additional_snapshot->content_geometry != nullptr);
 }
 
 void TestBaselineGeometry() {
-  using trading_charts::internal::AppendSeriesGeometry;
   using trading_charts::internal::SeriesGeometryFloatCapacity;
   using trading_charts::internal::SeriesGeometryInput;
   ChartConfig config;
@@ -1005,7 +1125,7 @@ void TestBaselineGeometry() {
       std::vector<float> vertices;
       vertices.reserve(SeriesGeometryFloatCapacity(input));
       const size_t capacity = vertices.capacity();
-      AppendSeriesGeometry(input, vertices);
+      AppendFallbackTriangles(input, vertices);
       assert(!vertices.empty());
       assert(vertices.capacity() == capacity);
       assert(vertices.size() % 18 == 0);
@@ -1043,7 +1163,7 @@ void TestBaselineGeometry() {
     const SeriesGeometryInput input{
         config, candles, 0,   candles.size(), {0.0f, 0.0f, 100.0f, 100.0f},
         -0.25,  4.25,    0.0, 100.0};
-    AppendSeriesGeometry(input, vertices);
+    AppendFallbackTriangles(input, vertices);
     assert(!vertices.empty());
     for (size_t offset = 0; offset < vertices.size(); offset += 6) {
       assert(std::isfinite(vertices[offset + 1]));
@@ -1059,27 +1179,27 @@ void TestBaselineGeometry() {
   }
   config.line_gap_threshold_ms = 0.5;
   std::vector<float> split;
-  AppendSeriesGeometry(SeriesGeometryInput{config,
-                                           candles,
-                                           0,
-                                           candles.size(),
-                                           {0.0f, 0.0f, 100.0f, 100.0f},
-                                           -0.25,
-                                           4.25,
-                                           0.0,
-                                           100.0},
-                       split);
+  AppendFallbackTriangles(SeriesGeometryInput{config,
+                                              candles,
+                                              0,
+                                              candles.size(),
+                                              {0.0f, 0.0f, 100.0f, 100.0f},
+                                              -0.25,
+                                              4.25,
+                                              0.0,
+                                              100.0},
+                          split);
   assert(split.empty());
-  AppendSeriesGeometry(SeriesGeometryInput{config,
-                                           candles,
-                                           0,
-                                           1,
-                                           {0.0f, 0.0f, 100.0f, 100.0f},
-                                           -0.25,
-                                           4.25,
-                                           0.0,
-                                           100.0},
-                       split);
+  AppendFallbackTriangles(SeriesGeometryInput{config,
+                                              candles,
+                                              0,
+                                              1,
+                                              {0.0f, 0.0f, 100.0f, 100.0f},
+                                              -0.25,
+                                              4.25,
+                                              0.0,
+                                              100.0},
+                          split);
   assert(split.empty());
 }
 
@@ -1107,7 +1227,7 @@ void TestBaselineEngineSemantics() {
   ExpectNear(initial->current_price_color.r, 1.0);
   assert(initial->visible_y_max < 100.0);
   engine.SetCrosshair(true, initial->plot.left, initial->plot.top);
-  assert(engine.Snapshot()->content_vertices == initial->content_vertices);
+  assert(engine.Snapshot()->content_geometry == initial->content_geometry);
   for (double percent : {0.0, 50.0, 100.0}) {
     config.baseline.percentage = true;
     config.baseline.value = percent;
@@ -1195,7 +1315,7 @@ void TestLineGapThresholdAndContentReuse() {
 
   split.SetCrosshair(true, split_snapshot->plot.left, split_snapshot->plot.top);
   const auto crosshair = split.Snapshot();
-  assert(crosshair->content_vertices == split_snapshot->content_vertices);
+  assert(crosshair->content_geometry == split_snapshot->content_geometry);
 }
 
 void TestLineSegmentsKeepConstantWidthAtSharpTurns() {
@@ -1209,7 +1329,7 @@ void TestLineSegmentsKeepConstantWidthAtSharpTurns() {
       {2.0, 20.0, 20.0, 20.0, 20.0, 0.0},
   };
   std::vector<float> vertices;
-  trading_charts::internal::AppendSeriesGeometry(
+  AppendFallbackTriangles(
       trading_charts::internal::SeriesGeometryInput{
           config,
           candles,
@@ -1234,6 +1354,436 @@ void TestLineSegmentsKeepConstantWidthAtSharpTurns() {
   ExpectNear(std::hypot(start_cross_x, start_cross_y), config.line_width, 1e-4);
   ExpectNear(std::hypot(end_cross_x, end_cross_y), config.line_width, 1e-4);
   assert(start_cross_x * end_cross_x + start_cross_y * end_cross_y > 0.0f);
+}
+
+// Compare source-over coverage at subpixel probes against the clipped CPU
+// triangles. Use the instance bases directly, independent of strip ordering.
+float TriangleAlpha(const std::vector<float>& data, float x, float y) {
+  float alpha = 0;
+  for (size_t i = 0; i < data.size(); i += 18) {
+    const float dx = x - data[i];
+    const float dy = y - data[i + 1];
+    const float ux = data[i + 6] - data[i];
+    const float uy = data[i + 7] - data[i + 1];
+    const float vx = data[i + 12] - data[i];
+    const float vy = data[i + 13] - data[i + 1];
+    const float det = ux * vy - uy * vx;
+    if (det == 0) {
+      continue;
+    }
+    const float u = (dx * vy - dy * vx) / det;
+    const float v = (dy * ux - dx * uy) / det;
+    if (u >= 0 && v >= 0 && u + v <= 1) {
+      alpha += (1 - alpha) * ((1 - u - v) * data[i + 5] + u * data[i + 11] +
+                              v * data[i + 17]);
+    }
+  }
+  return alpha;
+}
+
+// Reference the original triangle fan with subpixel probes, including the
+// hollow center and translucent overlap between the body and the wick.
+bool InsideCandleCorner(float x, float y, float radius, int segments) {
+  if (x < 0 || y < 0) {
+    return false;
+  }
+  if (radius <= 0) {
+    return true;
+  }
+  const float step = 1.57079632679f / static_cast<float>(segments);
+  for (int i = 0; i < segments; ++i) {
+    const float angle = (static_cast<float>(i) + 0.5f) * step;
+    if ((radius - x) * std::cos(angle) + (radius - y) * std::sin(angle) >
+        radius * std::cos(step * 0.5f)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+float SdfCandleAlpha(const GeometryBuffer& geometry, float x, float y) {
+  const auto& v = geometry.data;
+  const auto& batch = geometry.batches.front();
+  const float top = std::min(v[5], v[7]);
+  const float bottom = std::max(v[5], v[7]);
+  const float alpha = v[5] >= v[7] ? batch.first.w : batch.second.w;
+  const bool wick = x >= v[0] && x < v[2] && y >= v[1] && y < v[3] &&
+                    (v[11] == 0 || y < top || y >= bottom);
+  const float dx = std::min(x - v[4], v[6] - x);
+  const float dy = std::min(y - top, bottom - y);
+  const int segments = static_cast<int>(v[9]);
+  const float inset = v[10];
+  const bool body =
+      y < batch.clip.w && InsideCandleCorner(dx, dy, v[8], segments) &&
+      !(inset > 0 &&
+        InsideCandleCorner(dx - inset, dy - inset, v[8] - inset, segments));
+  const float base = wick ? alpha : 0;
+  return body ? base + (1 - base) * alpha : base;
+}
+
+void TestSdfCandleSnapshot() {
+  constexpr RendererCapabilities kCaps{false, false, false, false, true};
+  ChartEngine engine(kCaps);
+  ChartConfig config;
+  config.candle_radius = 3;
+  config.series_type = SeriesType::kCandlestick;
+  engine.SetSize(420, 300);
+  engine.SetConfig(config);
+  const double history[] = {0, 10, 14, 8, 12, 3, 60000, 12, 15, 9, 11, 4};
+  assert(engine.SetHistory(history, 12) == UpdateStatus::kApplied);
+  SeriesConfig extra;
+  extra.series_id = "hollow";
+  extra.type = SeriesType::kHollowCandlestick;
+  assert(engine.AddSeries(extra) == UpdateStatus::kApplied);
+  assert(engine.SetSeriesData(extra.series_id, history, 12, false) ==
+         UpdateStatus::kApplied);
+  engine.FitContent();
+  const auto first = engine.Snapshot();
+  const auto& geometry = *first->content_geometry;
+  size_t candles = 0;
+  size_t offset = 0;
+  for (const auto& batch : geometry.batches) {
+    assert(batch.first_float == offset);
+    if (batch.kind == PrimitiveKind::kSdfCandle) {
+      assert(batch.count == 2);
+      assert(geometry.data[offset + 11] == (candles == 0 ? 0.0f : 1.0f));
+      assert(geometry.data[offset + 23] == 0);
+      ++candles;
+    }
+    offset += batch.count * PrimitiveStride(batch.kind);
+  }
+  assert(candles == 2 && offset == geometry.data.size());
+  engine.SetCrosshair(true, 120, 100);
+  const auto cross = engine.Snapshot();
+  assert(cross->crosshair_visible &&
+         cross->content_geometry == first->content_geometry);
+  engine.DisableInstancing();
+  const auto fallback = engine.Snapshot();
+  assert(fallback->content_revision != first->content_revision);
+  assert(fallback->content_geometry->batches.size() == 1);
+  assert(fallback->content_geometry->batches.front().kind ==
+         PrimitiveKind::kTriangles);
+  assert(fallback->content_geometry->data.size() > geometry.data.size());
+}
+
+void TestSdfCandleRecords() {
+  constexpr RendererCapabilities kCaps{false, false, false, false, true};
+  ChartConfig config;
+  config.up.a = 0.35f;
+  config.down.a = 0.65f;
+  std::vector<Candle> candle{{0, 25, 90, 10, 75, 1}};
+  for (const auto type :
+       {SeriesType::kCandlestick, SeriesType::kHollowCandlestick}) {
+    config.series_type = type;
+    for (float radius : {0.0f, 1.0f, 3.0f, 5.0f, 50.0f}) {
+      if (radius == 0 && type == SeriesType::kCandlestick) {
+        continue;
+      }
+      config.candle_radius = radius;
+      for (const double close : {25.0, 75.0, 15.0}) {
+        candle.front().close = close;
+        for (const double start : {-30000.0, 0.0, -2000000.0}) {
+          internal::SeriesGeometryInput input{config,
+                                              candle,
+                                              0,
+                                              1,
+                                              {0, 0, 100, 100},
+                                              start,
+                                              start == 0 ? 60000.0 : -start,
+                                              0,
+                                              100};
+          GeometryBuffer geometry;
+          internal::AppendSeriesGeometry(input, geometry, kCaps);
+          geometry.Finish();
+          assert(geometry.batches.size() == 1);
+          const auto& batch = geometry.batches.front();
+          assert(batch.kind == PrimitiveKind::kSdfCandle && batch.count == 1);
+          assert(geometry.data.size() == 12 && geometry.triangle_floats == 0);
+          assert(internal::SeriesGeometryFloatCapacity(input, kCaps) == 12);
+          const bool split =
+              type == SeriesType::kHollowCandlestick && close >= 25;
+          assert((geometry.data[11] != 0) == split);
+          assert((geometry.data[5] >= geometry.data[7]) == (close >= 25));
+          assert(geometry.data[9] >= 0 && geometry.data[9] <= 4);
+          std::vector<float> triangles;
+          AppendFallbackTriangles(input, triangles);
+          for (int row = 0; row < 100; ++row) {
+            for (int col = -15; col < 15; ++col) {
+              const float px =
+                  static_cast<float>(col) + (start == 0 ? 0.213f : 50.213f);
+              const float py = static_cast<float>(row) + 0.367f;
+              assert(std::abs(TriangleAlpha(triangles, px, py) -
+                              SdfCandleAlpha(geometry, px, py)) < 0.001f);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+float StrokeAlpha(const GeometryBuffer& geometry, float x, float y) {
+  const auto& batch = geometry.batches.back();
+  if (x < batch.clip.x || x >= batch.clip.z || y < batch.clip.y ||
+      y >= batch.clip.w) {
+    return 0;
+  }
+  const auto& data = geometry.data;
+  float alpha = 0;
+  for (size_t i = batch.first_float; i < data.size(); i += 8) {
+    const float dx = x - data[i];
+    const float dy = y - data[i + 1];
+    const float sx = data[i + 2] - data[i];
+    const float sy = data[i + 3] - data[i + 1];
+    const float nx = data[i + 4];
+    const float ny = data[i + 5];
+    float edge = 0;
+    if (data[i + 7] != internal::kStrokeSegmentTag) {
+      // The two strip triangles have adjacent rays and a common center.
+      // A repeated final ray yields zero area on the second triangle.
+      bool covered = false;
+      for (const size_t offset : {i + 2, i + 4}) {
+        const float ax = data[offset];
+        const float ay = data[offset + 1];
+        const float bx = data[offset + 2];
+        const float by = data[offset + 3];
+        const float det = ax * by - ay * bx;
+        if (det == 0) {
+          continue;
+        }
+        const float u = (dx * by - dy * bx) / det;
+        const float v = (dy * ax - dx * ay) / det;
+        if (u >= 0 && v >= 0) {
+          edge = u + v;
+          covered = true;
+          break;
+        }
+      }
+      if (!covered) {
+        continue;
+      }
+    } else {
+      const float t = (sx * dx + sy * dy) / (sx * sx + sy * sy);
+      if (t < 0 || t > 1) {
+        continue;
+      }
+      edge = std::abs(nx * dx + ny * dy);
+      if (data[i + 6] != 0) {
+        if (edge > batch.stroke.x) {
+          continue;
+        }
+        edge = batch.stroke.x + t * batch.stroke.y;
+      }
+    }
+    const float coverage =
+        std::clamp(1 - (edge - batch.stroke.x) / batch.stroke.y, 0.0f, 1.0f);
+    alpha += (1 - alpha) * batch.first.w * coverage;
+  }
+  return alpha;
+}
+
+void TestPackedStrokeSectors() {
+  ChartConfig config;
+  config.series_type = SeriesType::kLine;
+  std::vector<Candle> points{{0, 2, 2, 2, 2, 0}, {4, 2, 2, 2, 2, 0}};
+  internal::SeriesGeometryInput input{
+      config, points, 0, 2, {0, 0, 8, 8}, 0, 8, 0, 8, nullptr, true};
+  constexpr RendererCapabilities kCaps{false, false, false, true};
+  constexpr size_t kStride = PrimitiveStride(PrimitiveKind::kStroke);
+  GeometryBuffer line;
+  internal::AppendSeriesGeometry(input, line, kCaps);
+  const auto& data = line.data;
+  assert(data.size() == 9 * kStride);
+  assert(data[7] == internal::kStrokeSegmentTag);
+  for (size_t base : {kStride, 5 * kStride}) {
+    for (size_t i = base; i < base + 4 * kStride; i += kStride) {
+      assert(data[i + 7] != internal::kStrokeSegmentTag);
+      assert(data[i + 4] != data[i + 6] || data[i + 5] != data[i + 7]);
+      if (i > base) {
+        assert(data[i + 2] == data[i - 2]);
+        assert(data[i + 3] == data[i - 1]);
+      }
+    }
+    // The final ray must be exactly opposite the first.
+    assert(data[base + 2] == -data[base + 4 * kStride - 2]);
+    assert(data[base + 3] == -data[base + 4 * kStride - 1]);
+  }
+  // A small turn emits one sector. The remaining triangle is degenerate.
+  points.push_back({8, 3, 3, 3, 3, 0});
+  input.end_index = points.size();
+  GeometryBuffer turn;
+  internal::AppendSeriesGeometry(input, turn, kCaps);
+  constexpr size_t kJoin = 5 * kStride;
+  assert(turn.data.size() == 11 * kStride);
+  assert(turn.data[kJoin + 4] == turn.data[kJoin + 6]);
+  assert(turn.data[kJoin + 5] == turn.data[kJoin + 7]);
+}
+
+void TestStrokeReservation() {
+  constexpr RendererCapabilities kCaps{false, false, false, true};
+  constexpr size_t kStride = PrimitiveStride(PrimitiveKind::kStroke);
+  ChartConfig config;
+  config.series_type = SeriesType::kLine;
+  std::vector<Candle> points;
+  internal::SeriesGeometryInput input{
+      config, points, 0, 0, {0, 0, 64, 64}, 0, 64, 0, 64, nullptr, true};
+  const auto check = [&]() {
+    input.end_index = points.size();
+    const size_t capacity = internal::SeriesGeometryFloatCapacity(input, kCaps);
+    GeometryBuffer geometry;
+    geometry.data.reserve(capacity);
+    internal::AppendSeriesGeometry(input, geometry, kCaps);
+    assert(geometry.data.size() <= capacity);
+    return capacity / kStride;
+  };
+
+  assert(check() == 0);
+  points.push_back({0, 1, 1, 1, 1, 0});
+  assert(check() == 0);
+  points.push_back({1, 1, 1, 1, 1, 0});
+  // Eight sectors per cap, two sectors per record.
+  assert(check() == 9);
+  points.push_back({2, 1, 1, 1, 1, 0});
+  // A continuous dash spanning two intervals only needs one cap pair.
+  config.line_dashed = true;
+  assert(check() == 14);
+  points.push_back({10, 1, 1, 1, 1, 0});
+  config.line_gap_threshold_ms = 3;
+  points.push_back({11, 1, 1, 1, 1, 0});
+  assert(check() == 14 + 9);
+
+  // Many independent paths in a single column. Gaps reset the bucket
+  // and dash phase, and near reversals exercise the largest round joins.
+  input.plot.right = 1;
+  input.visible_x_max = 512;
+  points.clear();
+  for (int i = 0; i < 40; ++i) {
+    const double time = i * 10.0;
+    for (int j = 0; j < 3; ++j) {
+      const double price = j == 1 ? 63 : 1;
+      points.push_back({time + j, price, price, price, price, 0});
+    }
+  }
+  for (const bool rounded : {true, false}) {
+    input.rounded = rounded;
+    for (const bool dashed : {true, false}) {
+      config.line_dashed = dashed;
+      check();
+    }
+  }
+  config.line_gap_threshold_ms = 20;
+  input.rounded = true;
+  assert(check() <= size_t{4} * 5);
+}
+
+void TestDashedBollReservation() {
+  constexpr RendererCapabilities kCaps{false, false, false, true};
+  ChartConfig config;
+  config.series_type = SeriesType::kLine;
+  config.line_dashed = true;
+  SeriesConfig series;
+  series.boll_upper.dashed = true;
+  series.boll_middle.dashed = true;
+  series.boll_lower.dashed = true;
+  // Close extrema select different samples within a pixel column than
+  // the independent high and low extrema.
+  std::vector<Candle> candles;
+  for (int i = 0; i < 120; ++i) {
+    const double close = i % 4 == 1 ? 45 : (i % 4 == 2 ? 55 : 50);
+    const double high = i % 4 == 3 ? 99 : 60;
+    const double low = i % 4 == 0 ? 1 : 40;
+    candles.push_back({static_cast<double>(i), close, high, low, close, 0});
+  }
+  const internal::SeriesGeometryInput input{
+      config, candles, 0,   candles.size(), {0, 0, 8, 100}, 0, 120, 0,
+      100,    nullptr, true};
+  size_t capacity = 0;
+  for (const auto source : {OhlcValueSource::kHigh, OhlcValueSource::kClose,
+                            OhlcValueSource::kLow}) {
+    config.line_source = source;
+    capacity += internal::BollStrokeFloatCapacity(input, kCaps);
+  }
+  GeometryBuffer geometry;
+  geometry.data.reserve(capacity);
+  internal::AppendBollGeometry(input, series, false, geometry, kCaps);
+  assert(!geometry.data.empty() && geometry.data.size() <= capacity);
+}
+
+void TestAnalyticStrokes() {
+  using internal::AppendSeriesGeometry;
+  constexpr RendererCapabilities kCaps{false, false, false, true};
+  const std::vector<Candle> candles{{2, 12, 12, 12, 12, 0},
+                                    {17, 52, 52, 52, 52, 0},
+                                    {20, 5, 5, 5, 5, 0},
+                                    {43, 39, 39, 39, 39, 0},
+                                    {60, 32, 32, 32, 32, 0}};
+  ChartConfig config;
+  config.series_type = SeriesType::kLine;
+  config.line_gap_threshold_ms = 20;
+  config.line.a = 0.55f;
+  for (const float scale : {1.0f, 3.0f}) {
+    config.display_scale = scale;
+    config.line_width = 2.5f * scale;
+    for (bool rounded : {false, true}) {
+      for (bool dashed : {false, true}) {
+        config.line_dashed = dashed;
+        const internal::SeriesGeometryInput input{
+            config,
+            candles,
+            0,
+            candles.size(),
+            {0, 0, 64 * scale, 48 * scale},
+            0,
+            64,
+            0,
+            48,
+            nullptr,
+            rounded};
+        GeometryBuffer geometry;
+        AppendSeriesGeometry(input, geometry, kCaps);
+        geometry.Finish();
+        std::vector<float> reference;
+        AppendFallbackTriangles(input, reference);
+        assert(geometry.batches.size() == 1);
+        const auto& batch = geometry.batches.front();
+        assert(batch.kind == PrimitiveKind::kStroke &&
+               batch.count * 8 == geometry.data.size());
+        assert(geometry.data.size() < reference.size());
+        assert(geometry.data.size() <=
+               internal::SeriesGeometryFloatCapacity(input, kCaps));
+        assert(batch.stroke.z == 0 && batch.stroke.y == scale);
+        for (int y = -1; y <= 48; y += 2) {
+          for (int x = 0; x <= 64; ++x) {
+            const float px = (static_cast<float>(x) + 0.319f) * scale;
+            const float py = (static_cast<float>(y) + 0.213f) * scale;
+            assert(std::abs(TriangleAlpha(reference, px, py) -
+                            StrokeAlpha(geometry, px, py)) < 0.001f);
+          }
+        }
+      }
+    }
+  }
+  config.line_gradient_enabled = true;
+  config.baseline.line_visible = true;
+  for (const auto type : {SeriesType::kArea, SeriesType::kBaseline}) {
+    config.series_type = type;
+    const internal::SeriesGeometryInput input{
+        config, candles, 0, candles.size(), {0, 0, 128, 96}, 0, 64, 0, 48};
+    GeometryBuffer geometry;
+    AppendSeriesGeometry(input, geometry, kCaps);
+    geometry.Finish();
+    const bool split = type == SeriesType::kBaseline;
+    assert(geometry.batches.size() == (split ? 3U : 2U));
+    assert(geometry.batches.front().kind == PrimitiveKind::kTriangles);
+    const auto& line = geometry.batches.back();
+    assert(line.kind == PrimitiveKind::kStroke &&
+           line.stroke.z == (split ? 2 : 1));
+    if (split) {
+      assert(geometry.batches[1].kind == PrimitiveKind::kStroke);
+      assert(geometry.batches[1].stroke.z == 0);
+      assert(line.stroke.w == 48);
+    }
+  }
 }
 
 void TestRoundedLineCapsJoinsAndClipping() {
@@ -1266,7 +1816,7 @@ void TestRoundedLineCapsJoinsAndClipping() {
       const size_t capacity =
           trading_charts::internal::SeriesGeometryFloatCapacity(input);
       vertices.reserve(capacity);
-      trading_charts::internal::AppendSeriesGeometry(input, vertices);
+      AppendFallbackTriangles(input, vertices);
       assert(vertices.size() <= capacity);
       float left = 100.0f * scale;
       float right = 0.0f;
@@ -1280,7 +1830,7 @@ void TestRoundedLineCapsJoinsAndClipping() {
       ExpectNear(right, 84.0f * scale, 1e-4);
       input.rounded = false;
       vertices.clear();
-      trading_charts::internal::AppendSeriesGeometry(input, vertices);
+      AppendFallbackTriangles(input, vertices);
       for (size_t i = 0; i < vertices.size(); i += 6) {
         if (vertices[i + 5] == config.line.a) {
           assert(vertices[i] >= 20.0f * scale);
@@ -1307,7 +1857,7 @@ void TestRoundedLineCapsJoinsAndClipping() {
         0.0,    100.0,   0.0, 100.0,          nullptr,
         true};
     std::vector<float> vertices;
-    trading_charts::internal::AppendSeriesGeometry(input, vertices);
+    AppendFallbackTriangles(input, vertices);
     bool has_round_tip = false;
     for (size_t i = 0; i < vertices.size(); i += 6) {
       assert(std::isfinite(vertices[i]) && std::isfinite(vertices[i + 1]));
@@ -1320,7 +1870,7 @@ void TestRoundedLineCapsJoinsAndClipping() {
     input.visible_y_min = 25.0;
     input.visible_y_max = 75.0;
     vertices.clear();
-    trading_charts::internal::AppendSeriesGeometry(input, vertices);
+    AppendFallbackTriangles(input, vertices);
     for (size_t i = 0; i < vertices.size(); i += 6) {
       assert(vertices[i + 1] >= input.plot.top - 1e-4f);
       assert(vertices[i + 1] <= input.plot.bottom + 1e-4f);
@@ -1395,7 +1945,11 @@ void TestMainRoundingAndIndependentIndicatorStrokes() {
 }  // namespace
 
 void RunGeometryTests() {
+  TestCandleInstances();
+  TestSdfCandleSnapshot();
+  TestSdfCandleRecords();
   TestCurrentPriceLineIsOneUnitThick();
+  TestDenseCandlesRetainExtremaAndEmptyColumns();
   TestHybridHistoryUsesLocalCandleWidths();
   TestLogicalSpacingUsesUniformCandleSlots();
   TestTriangleClippingFastPaths();
@@ -1413,6 +1967,10 @@ void RunGeometryTests() {
   TestBaselineEngineSemantics();
   TestLineGapThresholdAndContentReuse();
   TestLineSegmentsKeepConstantWidthAtSharpTurns();
+  TestPackedStrokeSectors();
+  TestStrokeReservation();
+  TestDashedBollReservation();
+  TestAnalyticStrokes();
   TestRoundedLineCapsJoinsAndClipping();
   TestMainRoundingAndIndependentIndicatorStrokes();
   TestDashedLineGeometryUsesSharedTriangleContract();

@@ -6,7 +6,7 @@ description: 'Understand how React, the shared C++ engine and native renderers d
 
 A live chart has to keep drawing and responding to touch while market data arrives. This library puts the candle store, calculations and gestures in native code. React configures the view and sends data; it does not redraw the candles on each tick.
 
-The shared C++ engine gives iOS and Android the same rules for aggregation, visible ranges and chart geometry. Each platform supplies its own renderer and text overlay: Metal with Core Animation on iOS, OpenGL ES 3 with Canvas on Android.
+The shared C++ engine gives iOS and Android the same rules for aggregation, visible ranges and chart geometry. On iOS, Metal draws the chart and its text in a single render pass. Android uses OpenGL ES 3 for geometry and Canvas for text.
 
 When connecting a fast feed or investigating performance, start by separating data processing from drawing. The chart requests frames when data or interactions change its state, so an idle screen does not need a continuous render loop.
 
@@ -21,7 +21,7 @@ flowchart TD
     adapters["Native adapters<br/>Swift on iOS · Kotlin on Android"]
     engine["Shared C++ engine<br/>Candle store · aggregation · viewport<br/>Autoscale · ticks · geometry"]
     snapshot["Immutable render snapshot<br/>Content geometry · crosshair geometry<br/>Axis labels and selection metadata"]
-    ios["iOS<br/>Metal + Core Animation"]
+    ios["iOS<br/>Metal + glyph atlas"]
     android["Android<br/>OpenGL ES 3 + Canvas"]
 
     react -->|Configuration| fabric
@@ -55,3 +55,7 @@ On iOS, Swift talks to the shared engine through the private
 `shared_ptr`, while vertex storage is exposed only through scoped Swift buffer
 closures. The renderer copies from those buffers before the closure returns;
 neither raw pointers nor C++ types cross the public Objective-C/Fabric API.
+
+Core Text shapes labels on iOS. Metal draws their glyphs from a cached atlas,
+using separate buffers for static labels, selection details and the crosshair
+price. Moving the crosshair reuses the axes and other static labels.

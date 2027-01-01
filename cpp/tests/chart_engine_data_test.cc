@@ -178,6 +178,36 @@ void TestHolidayAppliesToCalendarWithoutRecurringSessions() {
   ExpectNear(engine.CandleAt(0).timestamp, UtcMilliseconds(2026, 8, 4));
 }
 
+void TestRepeatedHourAndCalendarReplacement() {
+  ChartEngine engine;
+  ChartConfig config = WeekdaySessionConfig(ResolutionUnit::kHour);
+  auto& calendar = config.trade_aggregation.calendar;
+  calendar.time_zone = "America/New_York";
+  calendar.transitions = {
+      {0, -5 * 3600},
+      {static_cast<std::int64_t>(UtcMilliseconds(2024, 3, 10, 7)), -4 * 3600},
+      {static_cast<std::int64_t>(UtcMilliseconds(2024, 11, 3, 6)), -5 * 3600},
+  };
+  calendar.sessions = {{0b01000000, 3600 + 15 * 60, 3600 + 45 * 60, 0, 0}};
+  engine.SetConfig(config);
+
+  // Both bounds occur twice. Open at the first 01:15, close at the last 01:45.
+  const double trades[] = {UtcMilliseconds(2024, 11, 3, 5, 20), 10.0, 1.0,
+                           UtcMilliseconds(2024, 11, 3, 6, 20), 11.0, 1.0};
+  assert(engine.UpdateTrades(trades, 6) == UpdateStatus::kApplied);
+  assert(engine.CandleCount() == 2);
+  ExpectNear(engine.CandleAt(0).timestamp, UtcMilliseconds(2024, 11, 3, 5, 15));
+  ExpectNear(engine.CandleAt(1).timestamp, UtcMilliseconds(2024, 11, 3, 6, 15));
+
+  engine.Clear();
+  calendar.time_zone = "UTC";
+  calendar.transitions = {{0, 0}};
+  engine.SetTradingCalendar(calendar);
+  const double utc[] = {UtcMilliseconds(2024, 11, 3, 1, 20), 12.0, 1.0};
+  assert(engine.UpdateTrade(utc, 3) == UpdateStatus::kApplied);
+  ExpectNear(engine.CandleAt(0).timestamp, UtcMilliseconds(2024, 11, 3, 1, 15));
+}
+
 void TestDstSessionBucketsUseUtcTransitions() {
   ChartEngine engine;
   ChartConfig config =
@@ -785,7 +815,7 @@ void TestResetForReuseStartsNewChart() {
   const auto old_snapshot = engine.Snapshot();
   assert(old_snapshot->crosshair_visible);
   assert(old_snapshot->price_lines.size() == 1);
-  const auto old_vertices = *old_snapshot->content_vertices;
+  const auto old_vertices = old_snapshot->content_geometry->data;
 
   ExpectContentMutation(engine, [&] { engine.ResetForReuse(); });
   const auto empty = engine.Snapshot();
@@ -825,10 +855,10 @@ void TestResetForReuseStartsNewChart() {
   ExpectNear(reused->panes[1].height_weight, 1.0);
   ExpectNear(reused->visible_x_min, expected->visible_x_min);
   ExpectNear(reused->visible_x_max, expected->visible_x_max);
-  assert(*reused->content_vertices == *expected->content_vertices);
+  assert(reused->content_geometry->data == expected->content_geometry->data);
   assert(reused->overlay_vertices == expected->overlay_vertices);
   assert(old_snapshot->price_lines.front().id == "old-chart");
-  assert(*old_snapshot->content_vertices == old_vertices);
+  assert(old_snapshot->content_geometry->data == old_vertices);
 
   // Reusing the same IDs and receiving older trades must work in a new
   // lifetime.
@@ -854,6 +884,7 @@ void RunDataTests() {
   TestHolidayAndEarlyCloseOverride();
   TestHolidayAppliesToCalendarWithoutRecurringSessions();
   TestDstSessionBucketsUseUtcTransitions();
+  TestRepeatedHourAndCalendarReplacement();
   TestCalendarMonthBucketsAreNotThirtyDays();
   TestCalendarWeekRespectsConfiguredWeekStart();
   TestBucketTransitionAndNoGaps();

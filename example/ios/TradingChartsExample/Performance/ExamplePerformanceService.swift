@@ -4,7 +4,9 @@ import UIKit
 
 @objc protocol PerformancePresentationSource: AnyObject {
   func observe(
-    _ chartId: String, frame: @escaping (Double) -> Void, connection: @escaping (Bool) -> Void
+    _ chartId: String, frame: @escaping (Double) -> Void,
+    completion: @escaping (Double, Int, Int, Int, Int, Int, Int) -> Void,
+    connection: @escaping (Bool) -> Void
   ) -> String
   func removeObserver(_ token: String)
 }
@@ -133,6 +135,15 @@ import UIKit
         self?.queue.async { [weak self] in
           guard let current = self?.subscriptions[identifier], current.generation == generation else { return }
           current.measurements.recordFrame(at: time)
+        }
+      },
+      completion: { [weak self] gpuMs, content, overlay, text, atlas, capacity, growths in
+        self?.queue.async { [weak self] in
+          guard let current = self?.subscriptions[identifier], current.generation == generation else { return }
+          current.measurements.recordCompletion(
+            gpuMs: gpuMs, content: content, overlay: overlay, text: text,
+            atlas: atlas, capacity: capacity, growths: growths
+          )
         }
       },
       connection: { [weak self] connected in
