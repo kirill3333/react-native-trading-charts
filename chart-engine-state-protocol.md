@@ -423,10 +423,13 @@ levels. Crosshair-only updates retain the content buffer.
 Drawing hit testing projects the original anchors in the main pane. A drag
 captures the initial scale and bounds, then applies one transient transform
 to the matching ID during snapshot building. A replacement cancels the drag.
-At release the engine discards the transient transform and returns the edit
-to the platform. Only a replacement through `SetDrawings` changes the stored
-coordinates. Ignored proposals revert both pixels and hit testing even if
-Fabric elides an unchanged property. Cancellation emits no proposal.
+On release the engine emits the edit once and keeps the final transform for
+rendering and hit testing until React responds. The view increments the Fabric
+`drawingRevision` prop in the same update as the handler's edits. A change to
+either the revision or `drawingsJson` applies the controlled coordinates once
+through `SetDrawings`. This clears the preview even if the handler ignored
+the proposal and Fabric omitted the unchanged JSON. Cancellation clears the
+preview immediately and emits no proposal.
 
 Logical viewport queries and snapshots use the same half-open candle indices.
 If both bounds equal the candle count, the view shows only right padding.

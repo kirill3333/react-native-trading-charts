@@ -749,7 +749,7 @@ std::optional<ChartEngine::DrawingDrag> ChartEngine::DrawingHitLocked(
   int kind = 0;
   // Prefer the frontmost shape for ties, and its grips over the body.
   for (auto it = drawings_->rbegin(); it != drawings_->rend(); ++it) {
-    const auto& d = *it;
+    const auto d = drawing_drag_ ? drawing_drag_->edit.Apply(*it) : *it;
     if (!d.id || (drag && (!d.selected || d.locked))) {
       continue;
     }
@@ -838,8 +838,8 @@ bool ChartEngine::BeginDrawingDrag(float x, float y) {
 
 bool ChartEngine::MoveDrawing(float x, float y) {
   MutationScope mutation(*this);
-  if (!drawing_drag_ || !std::isfinite(x) || !std::isfinite(y) ||
-      candles_.empty()) {
+  if (!drawing_drag_ || drawing_drag_->awaiting_response || !std::isfinite(x) ||
+      !std::isfinite(y) || candles_.empty()) {
     return false;
   }
   auto& drag = *drawing_drag_;
@@ -890,18 +890,22 @@ bool ChartEngine::MoveDrawing(float x, float y) {
 
 DrawingEdit ChartEngine::EndDrawingDrag(bool commit) {
   MutationScope mutation(*this);
-  if (!drawing_drag_) {
+  if (!drawing_drag_ || drawing_drag_->awaiting_response) {
     return {};
   }
   const auto edit = drawing_drag_->edit;
   const bool moved = edit.dt != 0 || edit.dv != 0 || edit.factor != 1;
+  if (moved && commit) {
+    // Freeze the final transform across frames until SetDrawings supplies
+    // React's accepted, adjusted or unchanged coordinates.
+    drawing_drag_->awaiting_response = true;
+    return edit;
+  }
   if (moved) {
     mutation.ContentChanged();
-    // Only SetDrawings can change controlled geometry. React may reject
-    // a proposal without sending another Fabric prop update.
   }
   drawing_drag_.reset();
-  return moved && commit ? edit : DrawingEdit{};
+  return {};
 }
 
 PlotHit ChartEngine::PlotValueAt(float x, float y) {

@@ -88,6 +88,7 @@ export interface NativeProps extends ViewProps {
   configJson: string;
   priceLineRulesJson?: string;
   drawingsJson?: string;
+  drawingRevision: CodegenTypes.Int32;
   onDrawingInteraction?: CodegenTypes.DirectEventHandler<DrawingNativeEvent>;
   onPriceLineInteraction?: CodegenTypes.DirectEventHandler<PriceLineNativeEvent>;
   markersJson?: string;

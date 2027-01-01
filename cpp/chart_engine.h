@@ -1153,6 +1153,7 @@ class ChartEngine {
     float x, y;
     int kind;
     double earliest, latest, max_magnitude;
+    bool awaiting_response = false;
   };
   std::optional<DrawingDrag> drawing_drag_;
   std::optional<DrawingDrag> DrawingHitLocked(float x, float y, bool drag);

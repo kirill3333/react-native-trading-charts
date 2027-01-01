@@ -140,6 +140,9 @@ private final class OffscreenChart {
     let frame = engine.snapshot()
     try capture(frame, scale: scene.scale, color: config.native.background)
       .write(to: directory.appendingPathComponent(scene.name + ".raw"))
+    if scene.name == "drawing-tools" {
+      try verifyDrawingRelease(scale: scene.scale, background: config.native.background)
+    }
     if let point = scene.selection {
       engine.setCrosshair(active: true, x: point[0], y: point[1])
       let selected = engine.snapshot()
@@ -199,6 +202,34 @@ private final class OffscreenChart {
         _ = engine.removePriceLine("high")
       }
       try verifySelectionEvents(at: point)
+    }
+  }
+
+  private func verifyDrawingRelease(scale: Int, background: NativeColor) throws {
+    func pixels() throws -> Data {
+      try capture(engine.snapshot(), scale: scale, color: background)
+    }
+    // A selected horizontal line through the drag's starting point.
+    guard let hit = engine.plotValue(x: 120, y: 100) else {
+      throw CaptureError.invalidScene("drawing-anchor")
+    }
+    func line(_ price: Double) -> [Double] {
+      [hit.timestamp, price, hit.timestamp, price, 0x709CFF, 1, 2, 5, 11]
+    }
+    guard engine.setDrawings(line(hit.value)),
+          engine.beginDrawingDrag(CGPoint(x: 120, y: 100)) else {
+      throw CaptureError.invalidScene("drawing-start")
+    }
+    let start = try pixels()
+    guard engine.moveDrawing(CGPoint(x: 120, y: 150)) else {
+      throw CaptureError.invalidScene("drawing-move")
+    }
+    let preview = try pixels()
+    let edit = engine.endDrawingDrag(commit: true)
+    // Force the frame that used to flash while waiting for the JS handler.
+    guard edit.id == 1, edit.part == 3, preview != start, try pixels() == preview,
+          engine.setDrawings(line(hit.value + edit.dv)), try pixels() == preview else {
+      throw CaptureError.invalidScene("drawing-release")
     }
   }
 

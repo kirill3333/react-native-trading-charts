@@ -44,7 +44,10 @@ gap, area and baseline fills, all nine indicators, multiple panes, price
 levels, extrema, axes, legends, crosshairs, tooltips and Cyrillic labels.
 The drawing scene covers a ray, ruler, edit handles and a compound risk/reward
 drawing. The studies scene combines anchored VWAP with a visible volume profile.
-The iOS host test also toggles marker callbacks and checks rule retention and reuse.
+The iOS drawing test compares Metal pixels during a drag, immediately after
+release and after React's coordinates are applied. The last three frames must
+match each other and differ from the starting position. The iOS host test
+also toggles marker callbacks and checks rule retention and reuse.
 Selected frames reuse the preceding chart and check content revision reuse.
 Each of the four selected scenes also compares incremental rendering with
 a full text buffer rebuild for the same snapshot. Vertical and horizontal

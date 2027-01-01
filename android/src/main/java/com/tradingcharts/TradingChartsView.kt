@@ -734,8 +734,19 @@ class TradingChartsView(context: Context) : FrameLayout(context) {
     return true
   }
 
-  fun setDrawingsJson(value: String?) {
-    val data = JSONArray(value?.ifBlank { null } ?: "[]")
+  private var drawingsJson: String? = null
+  private var drawingsDirty = false
+
+  fun stageDrawings(value: String? = drawingsJson) {
+    drawingsJson = value
+    drawingsDirty = true
+  }
+
+  // Fabric can deliver the revision and coordinates in either order.
+  fun applyPendingDrawings() {
+    if (!drawingsDirty || disposed) return
+    drawingsDirty = false
+    val data = JSONArray(drawingsJson?.ifBlank { null } ?: "[]")
     if (
         ChartEngineNative.nativeSetDrawings(
             engineHandle,

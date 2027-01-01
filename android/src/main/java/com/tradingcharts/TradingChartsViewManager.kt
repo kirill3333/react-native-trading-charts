@@ -31,8 +31,15 @@ class TradingChartsViewManager :
   }
 
   @ReactProp(name = "drawingsJson")
-  override fun setDrawingsJson(view: TradingChartsView, value: String?) =
-      view.setDrawingsJson(value)
+  override fun setDrawingsJson(view: TradingChartsView, value: String?) = view.stageDrawings(value)
+
+  @ReactProp(name = "drawingRevision")
+  override fun setDrawingRevision(view: TradingChartsView, value: Int) = view.stageDrawings()
+
+  override fun onAfterUpdateTransaction(view: TradingChartsView) {
+    super.onAfterUpdateTransaction(view)
+    view.applyPendingDrawings()
+  }
 
   @ReactProp(name = "priceLineRulesJson")
   override fun setPriceLineRulesJson(view: TradingChartsView, value: String?) =

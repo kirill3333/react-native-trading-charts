@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo, useReducer } from 'react';
 import { type NativeSyntheticEvent } from 'react-native';
 
 import { encodeDrawings } from './drawings';
@@ -9,6 +9,7 @@ import {
   selectedSeriesValuesFromNativeEvent,
 } from './events';
 import NativeTradingChartsView, {
+  type DrawingNativeEvent,
   type MarkerPressNativeEvent,
   type PlotPressNativeEvent,
   type SelectedCandleChangeNativeEvent,
@@ -124,6 +125,19 @@ export const TradingChartsView = memo(function TradingChartsView({
     [onSelectedCandleChange]
   );
   const interactive = onDrawingInteraction != null;
+  // Acknowledge the drag in the same React commit as the owner's edit.
+  // Fabric would otherwise skip unchanged drawings when the owner rejects it.
+  const [drawingRevision, acknowledgeDrawing] = useReducer(
+    (revision: number) => (revision + 1) & 0x7fffffff,
+    0
+  );
+  const handleDrawingInteraction = useCallback(
+    ({ nativeEvent }: NativeSyntheticEvent<DrawingNativeEvent>) => {
+      onDrawingInteraction?.(nativeEvent);
+      if (nativeEvent.part !== 0) acknowledgeDrawing();
+    },
+    [onDrawingInteraction]
+  );
   const drawingsJson = useMemo(
     () =>
       encodeDrawings(drawings, rangeStudies, interactive, selectedDrawingId),
@@ -185,7 +199,8 @@ export const TradingChartsView = memo(function TradingChartsView({
       configJson={configJson}
       yAxisPressEnabled={onYAxisPress != null}
       drawingsJson={drawingsJson}
-      onDrawingInteraction={useNativeEvent(onDrawingInteraction)}
+      drawingRevision={drawingRevision}
+      onDrawingInteraction={interactive ? handleDrawingInteraction : undefined}
       priceLineRulesJson={priceLineRulesJson}
       onPriceLineInteraction={useNativeEvent(onPriceLineInteraction)}
       markersJson={markersJson}

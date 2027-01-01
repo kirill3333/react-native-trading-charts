@@ -105,9 +105,10 @@ Dragging an endpoint reports part 1 or 2. Part 3 moves the entire object.
 For affected anchors, add `dt` milliseconds and compute `value * factor + dv`.
 For a shared ID, match the original `time` and `value` independently on endpoint edits.
 
-Native preview ends on release. To accept the edit, replace `drawings` with
-the updated anchors. Keeping the current array rejects the proposal, including
-when the handler never schedules a React update. Cancellation emits no move.
+The preview stays at the release position until React processes the event.
+To accept the edit, update `drawings` with the new anchors in your handler.
+Keeping the current array rejects the proposal, even if the handler schedules
+no update. Cancellation clears the preview immediately and emits no move.
 [useDrawingEditor](/docs/api/use-drawing-editor) handles these updates automatically.
 
 ## Level interaction

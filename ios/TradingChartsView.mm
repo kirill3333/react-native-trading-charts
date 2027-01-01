@@ -51,7 +51,8 @@ using namespace facebook::react;
     [_host applyConfigJson:
                [NSString stringWithUTF8String:newViewProps.configJson.c_str()]];
   }
-  if (needsInitialProps || oldViewProps.drawingsJson != newViewProps.drawingsJson) {
+  if (needsInitialProps || oldViewProps.drawingsJson != newViewProps.drawingsJson ||
+      oldViewProps.drawingRevision != newViewProps.drawingRevision) {
     [_host applyDrawingsJson:[NSString stringWithUTF8String:newViewProps.drawingsJson.c_str()]];
   }
   if (needsInitialProps || oldViewProps.priceLineRulesJson != newViewProps.priceLineRulesJson) {

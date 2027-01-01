@@ -53,7 +53,13 @@ void TestDrawingEditing() {
   assert(!engine.MoveDrawing(x + 15, y - 25));
   const auto edit = engine.EndDrawingDrag(true);
   assert(edit.id == 1 && edit.part == 3 && edit.dt == 0 && edit.dv > 0);
-  // Ignoring a proposal sends no new props. Restore both pixels and hits.
+  // A frame can land between touch-up and the React commit.
+  assert(engine.Snapshot() == preview);
+  assert(engine.SelectDrawing(x, y - 25) == 1);
+  assert(!engine.MoveDrawing(x, y - 50));
+  assert(engine.EndDrawingDrag(true).id == -1);
+  // The wrapper also acknowledges rejected edits with unchanged coordinates.
+  assert(engine.SetDrawings(shapes, std::size(shapes)));
   assert(ContentOf(*engine.Snapshot()) == ContentOf(*initial));
   assert(engine.SelectDrawing(x, y - 25) == 0);
   assert(engine.BeginDrawingDrag(x, y));
@@ -75,7 +81,7 @@ void TestDrawingEditing() {
     assert(engine.MoveDrawing(x, y - 20));
     const auto corner = engine.Snapshot();
     const auto grip = engine.EndDrawingDrag(true);
-    assert(ContentOf(*engine.Snapshot()) != ContentOf(*corner));
+    assert(engine.Snapshot() == corner);
     assert(grip.part == 1);
     const auto moved = grip.Apply({t1, 15, t2, 15, {}, 1, 0, true, 1});
     assert(moved.first > 15 && moved.second == 15);
@@ -84,8 +90,23 @@ void TestDrawingEditing() {
     assert(ContentOf(*engine.Snapshot()) == ContentOf(*corner));
     assert(engine.BeginDrawingDrag(x + 60, y - 10));
     assert(engine.MoveDrawing(x + 70, y + 10));
-    assert(engine.EndDrawingDrag(true).part == 3);
-    assert(engine.BeginDrawingDrag(x + 120, y));
+    const auto body = engine.EndDrawingDrag(true);
+    assert(body.part == 3);
+    // The last move and release may precede the next display frame.
+    const auto released = engine.Snapshot();
+    assert(ContentOf(*released) != ContentOf(*corner));
+    const double translated[] = {t1 + body.dt,
+                                 moved.first + body.dv,
+                                 t2 + body.dt,
+                                 15 + body.dv,
+                                 255,
+                                 1,
+                                 1,
+                                 0,
+                                 11};
+    assert(engine.SetDrawings(translated, std::size(translated)));
+    assert(ContentOf(*engine.Snapshot()) == ContentOf(*released));
+    assert(engine.BeginDrawingDrag(x + 130, y + 20));
     assert(engine.SetDrawings(nullptr, 0));
     assert(!engine.MoveDrawing(x, y));
     assert(engine.EndDrawingDrag(true).id == -1);
@@ -122,8 +143,11 @@ void TestGroupedDrawingEditing() {
   assert(engine.MoveDrawing(end, y + 20));
   const auto last_preview = engine.Snapshot();
   const auto change = engine.EndDrawingDrag(true);
-  assert(ContentOf(*engine.Snapshot()) != ContentOf(*last_preview));
-  assert(ContentOf(*engine.Snapshot()) == ContentOf(*frame));
+  assert(engine.Snapshot() == last_preview);
+  // Rebuilding content while JS is busy must preserve the whole group.
+  engine.SetSize(810, 600);
+  engine.SetSize(800, 600);
+  assert(ContentOf(*engine.Snapshot()) == ContentOf(*last_preview));
   assert(change.linked && change.part == 2 && change.dt == 120000);
   const auto stop = change.Apply({60000, 10, 120000, 9, {}, 1, 3, true, 1});
   const auto target = change.Apply({60000, 10, 120000, 11, {}, 1, 3, true, 1});
